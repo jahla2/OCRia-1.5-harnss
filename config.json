@@ -32,7 +32,9 @@
       "extract_structure_tree": false,
       "extract_content_bounds": false,
       "extract_text_metadata": false,
-      "complexity": false
+      "complexity": false,
+      "word_boxes": false,
+      "extract_xfa_packets": false
     },
     "quality": {
       "dpi": 300
@@ -40,5 +42,7 @@
     "cpu_single": {
       "num_workers": 1
     }
-  }
+  },
+  "word_boxes": true,
+  "extract_xfa_packets": true
 }

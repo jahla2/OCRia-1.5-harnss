@@ -27,8 +27,8 @@ Place PDFs or images in input/ (subdirectories are supported). The repository is
     python harness.py input --profile speed --repeat 3
     python harness.py input --profile quality --repeat 3
     python harness.py input --profile cpu_single
-    python harness.py input --dpi 250 --workers 2 --ort-threads 1 --repeat 3 --no-previews
-    python harness.py input --backend tesseract --dpi 250 --no-previews
+    python harness.py input --dpi 250 --workers 2 --ort-threads 1 --repeat 3 --no-previews --no-word-boxes
+    python harness.py input --backend tesseract --dpi 250 --no-previews --no-word-boxes
 
 Commands assume the virtual environment is active; otherwise replace python with the venv executable. Run each profile on identical documents and page selections. Compare profiles on representative scanned invoices, bank statements, dense tables, rotated images, and digital PDFs separately.
 
@@ -41,7 +41,7 @@ config.json is the harness configuration, not a native LiteParse configuration.
 - Quality: 300 DPI, full baseline exports.
 - CPU single: baseline with one page worker.
 
-250 DPI is documented; the worker/thread settings and alternative DPIs are experiment starting points, not vendor-certified optima. Use identical extraction settings and --no-previews to isolate DPI/worker effects. ORT_INTRA_OP_NUM_THREADS is documented for avoiding oversubscription when running multiple processes; its effect on your installed runtime should be measured. OCRia routes scripts automatically; no Tesseract language parameter or arbitrary detector thresholds are passed. LayoutNet comes from the installed model package.
+250 DPI is documented; the worker/thread settings and alternative DPIs are experiment starting points, not vendor-certified optima. Use identical extraction settings and --no-previews --no-word-boxes to isolate DPI/worker effects. ORT_INTRA_OP_NUM_THREADS is documented for avoiding oversubscription when running multiple processes; its effect on your installed runtime should be measured. OCRia routes scripts automatically; no Tesseract language parameter or arbitrary detector thresholds are passed. LayoutNet comes from the installed model package.
 
 ## Output
 
@@ -49,10 +49,11 @@ Each invocation writes a fresh output/<run_id>/summary.json, updated after every
 - native.json: unmodified LiteParse JSON including text_items (coordinates, optional confidence), layout blocks in reading order, table cells/spans, images and enabled PDF extraction metadata.
 - result.json: run settings, hash, timing, accuracy (if references exist), per-page item counts, confidence summaries and image paths / pixel boxes.
 - text.txt, optional document.md (separate parse), parse.log and optional markdown.log.
+- word_boxes.json: optional Python API per-word coordinates (not included in native CLI JSON by design). This is a separate parse; its text-item indices refer to that parse, not native.json. Disable with --no-word-boxes. XFA packets are included in native JSON when present and enabled.
 - pages/: source page PNG, text (red), layout (blue), and table-cell (green) overlays. These are page screenshots, not the detector's internal tensors. Coordinates are top-left PDF points; pixels are scaled using actual screenshot dimensions. Axis-aligned rectangles are not raw detector polygons.
 - images/: extracted embedded raster images, if present.
 
-Native text has no OCR confidence. OCR confidence is not measured accuracy. Native JSON is authoritative for optional fields; absent metadata means not exposed or not present on the source. Markdown uses a second inference call; its timing and screenshot timing are separate from JSON parse wall time. Parse wall time includes CLI startup, document rendering, selected feature extraction and JSON writing. Each repeat starts a new CLI process; this measures cold-process end-to-end latency, not warm server throughput. Screenshot API runs separately and is not covered by the CLI timeout. Compare with production only after a warm-service benchmark. A failed file is recorded and other files continue; the process exits nonzero if any failed.
+Native text has no OCR confidence. OCR confidence is not measured accuracy. Native JSON is authoritative for optional fields; absent metadata means not exposed or not present on the source. Markdown and word boxes use separate inference calls; their timings and screenshot timing are separate from JSON parse wall time. Parse wall time includes CLI startup, document rendering, selected feature extraction and JSON writing. Each repeat starts a new CLI process; this measures cold-process end-to-end latency, not warm server throughput. Screenshot API runs separately and is not covered by the CLI timeout. Compare with production only after a warm-service benchmark. A failed file is recorded and other files continue; the process exits nonzero if any failed.
 
 ## Accuracy
 

@@ -30,6 +30,7 @@ FEATURES = {
     "extract_structure_tree": "--extract-structure-tree",
     "extract_content_bounds": "--extract-content-bounds",
     "extract_text_metadata": "--extract-text-metadata",
+    "extract_xfa_packets": "--extract-xfa-packets",
     "complexity": "--complexity",
     "preserve_small_text": "--preserve-small-text",
     "keep_headers_footers": "--keep-headers-footers",
@@ -235,6 +236,24 @@ def parse_file(source, out, cfg, target, truth_path):
                 raise RuntimeError(f"Missing or mismatched screenshot for page {n}")
             summaries[n]["visualization"] = draw_page(lookup[n], bytes(shots[0].image_bytes), shot_dir)
         extra["screenshot_and_overlay_seconds"] = time.perf_counter() - shot_start
+    if cfg.get("word_boxes"):
+        word_start = time.perf_counter()
+        os.environ["ORT_INTRA_OP_NUM_THREADS"] = str(cfg["ort_threads"])
+        from liteparse import LiteParse
+        word_opts = dict(ocr_backend=cfg["backend"], dpi=cfg["dpi"], num_workers=cfg["num_workers"],
+                         max_pages=cfg["max_pages"], emit_word_boxes=True,
+                         preserve_very_small_text=cfg.get("preserve_small_text", False))
+        if target:
+            word_opts["target_pages"] = target
+        word_result = LiteParse(**word_opts).parse(str(source))
+        word_pages = []
+        for page in word_result.pages:
+            words = [{"text": word.text, "x": word.x, "y": word.y, "width": word.width,
+                      "height": word.height, "text_item_index": i}
+                     for i, item in enumerate(page.text_items) for word in (item.words or [])]
+            word_pages.append({"page": page.page_num, "words": words})
+        write_json(out / "word_boxes.json", {"coordinate_space": "top-left PDF points", "pages": word_pages})
+        extra["word_boxes_seconds"] = time.perf_counter() - word_start
     result = {
         "schema_version": 1, "status": "ok", "source": source.name, "source_sha256": file_hash(source),
         "model": "OCRia-nano-1.5" if cfg["backend"] == "ocria-nano" else "Tesseract",
@@ -244,6 +263,7 @@ def parse_file(source, out, cfg, target, truth_path):
         "total_wall_seconds": time.perf_counter() - start, "extra_timings": extra,
         "accuracy": aggregate(evaluated), "ground_truth_pages": len(truth_pages),
         "native_json": "native.json", "plain_text": "text.txt",
+        "word_boxes_json": "word_boxes.json" if cfg.get("word_boxes") else None,
         "markdown": "document.md" if cfg["markdown"] else None, "pages": page_results,
     }
     write_json(out / "result.json", result)
@@ -264,6 +284,7 @@ def main():
     ap.add_argument("--pages", help="LiteParse page selection, e.g. 1-3,5")
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--no-previews", action="store_true")
+    ap.add_argument("--no-word-boxes", action="store_true")
     args = ap.parse_args()
     cfg = read_json(args.config)
     profiles = cfg.pop("profiles")
@@ -276,6 +297,8 @@ def main():
             cfg[key] = val
     if args.no_previews:
         cfg["screenshots"] = cfg["markdown"] = False
+    if args.no_word_boxes:
+        cfg["word_boxes"] = False
     if any(not isinstance(cfg[k], int) or cfg[k] < 1 for k in
            ("dpi", "num_workers", "ort_threads", "max_pages", "timeout_seconds")) or args.repeat < 1:
         ap.error("DPI, worker/thread counts, limits and repeats must be positive integers")
