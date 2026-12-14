@@ -81,3 +81,7 @@ Validation status: authored against published documentation. Real model inferenc
 ## Offline document intelligence agent
 
 The rules agent runs by default; use `--profile agent_fast` for a single OCR parse with layout extraction and local memory. Use `--agent off` for a control or `--agent hybrid` for optional Ollama advice. See [AGENT.md](AGENT.md) for setup, approval, scope isolation and benchmarks.
+
+## V2 statement recovery
+
+See [V2.md](V2.md). The agent now exports canonical.json with candidate transactions, source evidence, semantic headers, cross-page recovery and Decimal balance validation.

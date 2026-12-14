@@ -221,6 +221,7 @@ def parse_file(source, out, cfg, target, truth_path):
             agent_result = analyze(native, cfg["agent"])
             agent_result["reading_order_evaluation"] = evaluate(agent_result, truth)
             write_json(out / "intelligent.json", agent_result)
+            write_json(out / "canonical.json", agent_result["canonical"])
         except Exception as exc:
             agent_result = {"error": type(exc).__name__, "status": "error"}
             write_json(out / "intelligent.json", agent_result)
@@ -276,6 +277,7 @@ def parse_file(source, out, cfg, target, truth_path):
         "accuracy": aggregate(evaluated), "ground_truth_pages": len(truth_pages),
         "native_json": "native.json", "plain_text": "text.txt",
         "intelligent_json": "intelligent.json" if agent_result is not None else None,
+        "canonical_json": "canonical.json" if agent_result is not None and "canonical" in agent_result else None,
         "agent_status": ("error" if "error" in agent_result else "ok") if agent_result is not None else "disabled",
         "agent_seconds": extra.get("agent_seconds"),
         "agent_review_required": agent_result.get("review_required") if agent_result else None,

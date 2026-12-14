@@ -378,16 +378,19 @@ def analyze(native, config=None):
         if len(x["header"])>=2 and x["header"]==y["header"] and all(x["header"]):
             links.append({"from":x["block_id"],"to":y["block_id"],"status":"candidate",
                           "reason":"adjacent_pages_matching_table_headers"})
-    classification = classify(pages)
-    needs_review = classification["type"]=="unknown" or any(p["issues"] for p in pages)
+    from intelligence.orchestrator import enrich
+    canonical, classification = enrich(native, pages, classify(pages))
+    needs_review = classification["type"]=="unknown" or any(p["issues"] for p in pages) or canonical["review_required"]
     ai = {"status":"skipped","reason":"rules_only" if cfg["mode"]=="rules" else "no_review_trigger"}
-    if cfg["mode"]=="hybrid" and needs_review:
+    if cfg["mode"]=="hybrid" and classification["type"]=="unknown":
         ai = local_advice(pages,classification,cfg)
+    elif cfg["mode"]=="hybrid" and needs_review:
+        ai = {"status":"skipped","reason":"structural_review_not_semantic_ambiguity"}
     return {"schema_version":VERSION,"mode":cfg["mode"],"classification":classification,
             "memory":{"scope":cfg["scope"],"error":memory_error,
                       "hits":sum(p["order_source"]=="approved_memory" for p in pages)},
             "table_continuation_candidates":links,"ai":ai,"pages":pages,
-            "review_required":needs_review,"agent_seconds":time.perf_counter()-start}
+            "canonical":canonical,"review_required":needs_review,"agent_seconds":time.perf_counter()-start}
 
 
 def evaluate(result, truth):
@@ -446,6 +449,9 @@ def main():
         if out.resolve()==args.native.resolve():
             ap.error("Refusing to overwrite native OCR output")
         save(out,data)
+        canonical_out=out.with_name(out.stem+"_canonical.json")
+        if canonical_out.resolve()!=args.native.resolve():
+            save(canonical_out,data["canonical"])
         print(out)
     else:
         data=read(args.result)
