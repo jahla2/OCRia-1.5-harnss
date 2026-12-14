@@ -66,3 +66,37 @@ def validate(rows):
             "closing_balance":str(previous) if previous is not None else None,
             "checked_invoice_amount":str(debit),"checked_payments":str(credit),
             "status":"consistent" if passed and not failures and not unresolved and opening is not None else "review"}
+
+
+def summary_checks(pages, statements):
+    """Check explicitly labeled overdue/current/total summary rows, not arbitrary sums."""
+    output=[]
+    for page in pages:
+        for table in page["tables"]:
+            by_row={}
+            for c in table["cells"]:
+                by_row.setdefault(c["row"],[]).append(c)
+            for ri,cells in by_row.items():
+                roles={}
+                for c in cells:
+                    t=clean(c["text"]).casefold()
+                    if t in ("overdue","current"):
+                        roles[t]=c["cell"]
+                    elif re.fullmatch(r"total(?: [a-z]{3})? due|total amount due",t):
+                        roles["total"]=c["cell"]
+                if set(roles)!={"overdue","current","total"} or len(set(roles.values()))!=3:
+                    continue
+                next_row={c["cell"]:c for c in by_row.get(ri+1,[])}
+                values={k:money(next_row.get(i,{}).get("text")) for k,i in roles.items()}
+                if any(v is None for v in values.values()):
+                    continue
+                expected=values["overdue"]+values["current"]
+                row={"block_id":table["block_id"],"page":page["page"],"row":ri+1,
+                     "source_cells":roles,"values":{k:str(v) for k,v in values.items()},
+                     "sum_status":"pass" if expected==values["total"] else "mismatch"}
+                if len(statements)==1:
+                    closing=statements[0]["validation"]["closing_balance"]
+                    if closing is not None:
+                        row["closing_balance_status"]="pass" if Decimal(closing)==values["total"] else "mismatch"
+                output.append(row)
+    return output

@@ -2,7 +2,7 @@
 from .semantic import clean, header_candidate, REQUIRED
 from .geometry import schema_for,recover,continuation_matches,alignment_diagnostics,valid_schema
 import sqlite3
-from .financial import validate,amount
+from .financial import validate,amount,summary_checks
 
 
 def enrich(native,pages,classification,memory=None):
@@ -76,13 +76,15 @@ def enrich(native,pages,classification,memory=None):
                     "rows":rows,"validation":validation,
                     "review_required":validation["status"]!="consistent" or any(r["issues"] for r in rows)
                     or any(t["issues"] for t in chain["tables"])})
+    summaries=summary_checks(pages,out)
     # Compact output: source references point to immutable native JSON or original table cells.
     canonical={"schema_version":2,"classification":classification,"coordinate_space":"top-left PDF points",
                "statements":out,"native_source":"native.json","native_tables":generic,
-               "semantic_memory_hits":memory_hits,
+               "semantic_memory_hits":memory_hits,"financial_summary_checks":summaries,
                "table_candidates":[{"block_id":t["block_id"],"page":t["page"],
                                     "inherited_schema":t["inherited_schema"],"issues":t["issues"],
                                     "row_count":len(t["rows"])} for t in tables],
                "review_required":classification["type"]=="unknown" or any(s["review_required"] for s in out)
-               or any(p["issues"] for p in pages) or (classification["type"]=="statement" and not out)}
+               or any(p["issues"] for p in pages) or (classification["type"]=="statement" and not out)
+               or any(s.get("sum_status")=="mismatch" or s.get("closing_balance_status")=="mismatch" for s in summaries)}
     return canonical,classification

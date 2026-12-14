@@ -64,6 +64,25 @@ class V2Tests(unittest.TestCase):
         self.assertTrue(out["review_required"])
         self.assertEqual(len(split_transactions("3 Jan 2026 Payment A 4 Jan 2026 Payment B")),2)
 
+    def test_fragmented_page_text(self):
+        native,pages=synthetic()
+        native["pages"][1]["text_items"]=[{"text":text,"x":x,"y":40,"width":w,"height":8} for text,x,w in
+            [("5",20,5),("Jan",28,12),("2026",43,23),("Invoice",80,30),("#",113,4),("A3",120,10)]]
+        out,_=enrich(native,pages,{"type":"unknown"})
+        fields=out["statements"][0]["rows"][4]["fields"]
+        self.assertEqual(fields["date"]["text"],"5 Jan 2026")
+        self.assertEqual(fields["activity"]["text"],"Invoice # A3")
+        self.assertEqual(fields["date"]["source"]["text_item_indices"],[0,1,2])
+
+    def test_summary_arithmetic(self):
+        native,pages=synthetic()
+        pages[1]["tables"].append({"block_id":"p2:b4","header":[],"issues":[],"cells":[
+            cell(0,0,"Overdue",300,700,40),cell(0,1,"Current",380,700,40),cell(0,2,"Total NZD Due",470,700,80),
+            cell(1,0,"50.00",300,720,40),cell(1,1,"70.00",380,720,40),cell(1,2,"120.00",470,720,40)]})
+        out,_=enrich(native,pages,{"type":"unknown"})
+        self.assertEqual(out["financial_summary_checks"][0]["sum_status"],"pass")
+        self.assertEqual(out["financial_summary_checks"][0]["closing_balance_status"],"pass")
+
     def test_semantic_memory_is_scoped(self):
         from document_agent import Memory
         from intelligence.geometry import schema_for

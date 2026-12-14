@@ -46,7 +46,7 @@ def schema_for(table,width):
         cols.append({"role":role,"heading":clean(c["text"]),"alignment":"right" if side==2 else "left",
                      "anchor":pos/width,"header_box":b})
     cols.sort(key=lambda c:c["anchor"])
-    return {"header_row":row,"columns":cols,"source_block":table["block_id"]}
+    return {"header_row":row,"columns":cols,"source_block":table["block_id"],"source_width":width}
 
 
 def valid_schema(schema):
@@ -74,7 +74,8 @@ def alignment_diagnostics(table,tagged,width,header_row):
             result.append({"role":role,"alignment":"unknown","samples":len(boxes)})
             continue
         values={"left":[b[0] for b in boxes],"right":[b[2] for b in boxes],"center":[(b[0]+b[2])/2 for b in boxes]}
-        dispersion={k:median(abs(x-median(v)) for x in v) for k,v in values.items()}
+        medians={k:median(v) for k,v in values.items()}
+        dispersion={k:median(abs(x-medians[k]) for x in v) for k,v in values.items()}
         # Use semantic preference to break equal dispersion, not an arbitrary left edge.
         pref="right" if role in MONEY_ROLES else "left"
         best=min(values,key=lambda k:(dispersion[k],k!=pref))
@@ -186,8 +187,27 @@ def recover(table,schema,page,native_page,inherited=False):
             issues.append("unassigned_native_cell")
     if any(c.get("rowspan",1)>1 for c in table["cells"] if isinstance(c.get("rowspan",1),int)):
         issues.append("native_row_span_review")
-    # Recover text from page items only within the balance row band and known anchors.
-    # Do not use text items to invent a monetary field or replace existing evidence.
+    # Recover missing non-money fields from actual text items. Group fragments
+    # inside a single semantic column and balance row; never guess outside a band.
+    text_roles={"date","activity","reference","due_date"}
+    columns=sorted(schema["columns"],key=lambda c:c["anchor"])
+    bounds=[]
+    for k,c in enumerate(columns):
+        if c["role"] not in text_roles:
+            continue
+        left=c["anchor"]*width
+        # Header coordinates are on the original page; scale via the next
+        # anchor if the next column is numeric, allowing room for its values.
+        nxt=columns[k+1] if k+1<len(columns) else None
+        right=(nxt["anchor"]*width if nxt else width)
+        if nxt and nxt["role"] in MONEY_ROLES:
+            header_box=nxt.get("header_box")
+            source_width=schema.get("source_width",width)
+            if valid_box(header_box) and source_width:
+                right=min(right,header_box[0]*width/source_width)
+        if right>left:
+            bounds.append((c["role"],left,right))
+    grouped=defaultdict(list)
     for i,obj in enumerate(native_page.get("text_items") or []):
         if not isinstance(obj,dict):
             continue
@@ -198,22 +218,50 @@ def recover(table,schema,page,native_page,inherited=False):
         if label(t):
             continue
         item={"text":t,"bbox":b,"source":{"page":page["page"],"text_item_index":i}}
-        role=geometry_role(item,schema,width)
-        if role not in ("date","activity","reference","due_date"):
-            continue
-        # Ignore duplicated fragments overlapping native text already in a row.
         j=nearest(cy(b))
         if j is None or abs(centers[j]-cy(b))>tol:
             continue
-        existing=rows[j]["fields"].get(role)
-        if existing and (t==existing["text"] or t in existing["text"]):
+        if geometry_role(item,schema,width)=="date" and split_transactions(t):
+            # A combined source item may contain a date + activity.
+            if not rows[j]["fields"].get("date") or not rows[j]["fields"].get("activity"):
+                process(item)
             continue
-        if existing:
-            # Keep native evidence but surface conflicting source text for review.
-            if existing["source"].get("text_item_index") is not None:
-                rows[j]["issues"].append("multiple_source_fragments_"+role)
+        matches=[role for role,left,right in bounds
+                 if b[0]>=left-4 and b[2]<=right+2 and b[0]<right-2]
+        if len(matches)==1 and matches[0] not in rows[j]["fields"]:
+            grouped[j,matches[0]].append(item)
+    for (j,role),parts in grouped.items():
+        if role in rows[j]["fields"]:
             continue
-        process(item)
+        parts.sort(key=lambda i:i["bbox"][0])
+        # Deduplicate identical overlapping items; reject competing overlaps.
+        unique=[]
+        for p in parts:
+            if unique and p["bbox"][0]<unique[-1]["bbox"][2]-2:
+                if p["text"]==unique[-1]["text"]:
+                    continue
+                rows[j]["issues"].append("overlapping_source_fragments_"+role)
+                unique=[]
+                break
+            unique.append(p)
+        if not unique:
+            continue
+        text=" ".join(p["text"] for p in unique)
+        if role in ("date","due_date"):
+            m=DATE_START.fullmatch(text)
+            if not m or m.group(2):
+                rows[j]["issues"].append("invalid_date_fragments_"+role)
+                continue
+        # Require the assembled field to start close to its expected anchor.
+        anchor=next(c["anchor"] for c in columns if c["role"]==role)*width
+        if abs(unique[0]["bbox"][0]-anchor)>max(5,width*.018):
+            rows[j]["issues"].append("fragment_anchor_mismatch_"+role)
+            continue
+        item={"text":text,"bbox":[min(p["bbox"][0] for p in unique),min(p["bbox"][1] for p in unique),
+                                  max(p["bbox"][2] for p in unique),max(p["bbox"][3] for p in unique)],
+              "source":{"page":page["page"],"text_item_indices":[p["source"]["text_item_index"] for p in unique]},
+              "derived_from_fragments":True}
+        attach(j,role,item)
     for row in rows:
         f=row["fields"]
         if not f.get("date") or not f.get("activity"):
