@@ -1,0 +1,18 @@
+# Local data: this is a public repository.
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.cache/
+input/*
+!input/.gitkeep
+ground_truth/*
+!ground_truth/.gitkeep
+output/
+*.pdf
+*.png
+*.jpg
+*.jpeg
+*.tiff
+*.onnx
+.env

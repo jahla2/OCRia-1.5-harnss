@@ -1,0 +1,44 @@
+{
+  "backend": "ocria-nano",
+  "dpi": 250,
+  "num_workers": 4,
+  "ort_threads": 1,
+  "max_pages": 1000,
+  "timeout_seconds": 300,
+  "preserve_small_text": true,
+  "keep_headers_footers": true,
+  "markdown": true,
+  "screenshots": true,
+  "extract_images": true,
+  "extract_blocks": true,
+  "extract_vector_graphics": true,
+  "extract_annotations": true,
+  "extract_form_fields": true,
+  "extract_structure_tree": true,
+  "extract_content_bounds": true,
+  "extract_text_metadata": true,
+  "complexity": true,
+  "profiles": {
+    "baseline": {},
+    "speed": {
+      "dpi": 200,
+      "num_workers": 4,
+      "markdown": false,
+      "screenshots": false,
+      "extract_images": false,
+      "extract_vector_graphics": false,
+      "extract_annotations": false,
+      "extract_form_fields": false,
+      "extract_structure_tree": false,
+      "extract_content_bounds": false,
+      "extract_text_metadata": false,
+      "complexity": false
+    },
+    "quality": {
+      "dpi": 300
+    },
+    "cpu_single": {
+      "num_workers": 1
+    }
+  }
+}
