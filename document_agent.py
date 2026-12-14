@@ -90,8 +90,10 @@ def table_info(block, block_id):
                 span = 1
             width += span
             box = bbox(cell.get("bbox"))
-            if box is None:
+            if box is None and str(cell.get("text") or "").strip():
                 issues.append("missing_cell_geometry")
+            elif box is None:
+                pass  # LiteParse pads ragged grids with empty, boxless cells.
             elif last_x is not None and box[0] < last_x - 2:
                 issues.append("nonmonotonic_cell_geometry")
             if box:
@@ -130,8 +132,16 @@ def page_blocks(page):
             continue
         kind = b.get("kind", "text")
         box = bbox(b.get("bbox")) if source == "blocks" else bbox(b)
-        blocks.append({"id": f"p{page['page']}:b{i}", "kind": kind, "text": str(b.get("text") or ""),
-                       "bbox_xyxy": box, "native_index": i, "native": b})
+        text = str(b.get("text") or "")
+        if kind in TABLE_KINDS and not text:
+            header, rows = cell_rows(b)
+            text = "\n".join("\t".join(str(c.get("text") or "") for c in row if isinstance(c, dict))
+                             for row in ([header] if header else []) + rows if isinstance(row, list))
+        elif kind in ("grid_fallback", "code") and not text and isinstance(b.get("lines"), list):
+            text = "\n".join(str(line) for line in b["lines"])
+        blocks.append({"id": f"p{page['page']}:b{i}", "kind": kind, "text": text,
+                       "bbox_xyxy": box, "native_index": i, "native": b,
+                       "text_item_indices": b.get("text_item_indices", [i] if source == "text_items" else [])})
     return source, blocks
 
 
@@ -182,7 +192,7 @@ def spatial_order(blocks, width, height):
         return ids, None
     # Key/value forms may look like columns; require multiple substantial text blocks
     # on each side, and abstain for table-bearing body regions.
-    if any(b["kind"] in TABLE_KINDS for b in narrow):
+    if any(b["kind"] in TABLE_KINDS or b["kind"] in ("grid_fallback", "code", "figure", "rule") for b in narrow):
         return ids, None
     if any(sum(len(b["text"]) >= 35 for b in group) < 2 for group in (left,right)):
         return ids, None
@@ -338,6 +348,8 @@ def analyze(native, config=None):
             issues.append("missing_block_geometry")
         if candidate!=order:
             issues.append("alternate_reading_order")
+        if any(b["kind"] == "grid_fallback" for b in blocks):
+            issues.append("unresolved_native_grid")
         if any(t["issues"] for t in tables):
             issues.append("table_structure_review")
         try:
@@ -352,8 +364,7 @@ def analyze(native, config=None):
         pages.append({"page":p["page"],"width":width,"height":height,"source":source,
                       "blocks":clean,"native_order":order,"proposed_order":candidate,
                       "selected_order":selected,"order_source":method,"columns":columns,
-                      "fingerprint":fp,"tables":tables,"issues":issues,
-                      "selected_block_text":"\n".join({b["id"]:b["text"] for b in clean}[i] for i in selected) if len(clean)<2 else ""})
+                      "fingerprint":fp,"tables":tables,"issues":issues})
         # Construct the lookup once (linear, including long pages).
         lookup = {b["id"]:b["text"] for b in clean}
         pages[-1]["selected_block_text"] = "\n".join(lookup[i] for i in selected)
@@ -385,7 +396,7 @@ def evaluate(result, truth):
     rows = []
     for p in result["pages"]:
         expected = labels.get(str(p["page"]))
-        if not isinstance(expected,list) or sorted(expected)!=sorted(p["native_order"]):
+        if not isinstance(expected,list) or not all(isinstance(v,str) for v in expected) or sorted(expected)!=sorted(p["native_order"]):
             continue
         def score(order):
             # Pairwise ordering accuracy, using inversion count via Fenwick tree.

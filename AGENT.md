@@ -15,7 +15,7 @@ To analyze an existing native.json without running OCR again:
 
     python document_agent.py analyze "output/<run>/<document>/native.json"
 
-The resulting intelligent.json contains native/proposed/selected block order, geometry, observed column edges, original table cell data, table validation flags, repeated-header continuation candidates, document classification evidence and independent agent timing. The selected block text is a block-text view, not a substitute for native page text; table blocks may have no text field. Cross-page links are suggestions, not automatic row merging. No table detector is rerun and no missing cells are hallucinated.
+The resulting intelligent.json contains native/proposed/selected block order, geometry, observed column edges, original table cell data, table validation flags, repeated-header continuation candidates, document classification evidence and independent agent timing. The selected block text is a block-text view, not a substitute for native page text; table blocks without a text field are represented as tab-separated native cells; grid fallback and code preserve their native lines. Cross-page links are suggestions, not automatic row merging. Empty padding cells with no bounding box are valid. Unresolved native grids are flagged for review. No table detector is rerun and no missing cells are hallucinated.
 
 ## Explicit memory approval
 

@@ -69,6 +69,14 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(result["cells"][0]["native_cell"],cell)
         self.assertEqual(result["observed_row_widths"],[2])
 
+    def test_padding_cell_and_source_indices(self):
+        cell={"text":"","text_item_indices":[]}
+        t=table_info({"rows":[[cell]]},"p1:b0")
+        self.assertNotIn("missing_cell_geometry",t["issues"])
+        d=doc()
+        d["pages"][0]["blocks"][1]["text_item_indices"]=[7,8]
+        self.assertEqual(analyze(d,self.cfg)["pages"][0]["blocks"][1]["text_item_indices"],[7,8])
+
     def test_ai_gated(self):
         with patch("document_agent.local_advice",return_value={"status":"unavailable"}) as ai:
             analyze(doc(),self.cfg)
