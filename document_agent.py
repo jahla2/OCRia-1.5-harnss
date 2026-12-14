@@ -228,6 +228,11 @@ class Memory:
                 scope TEXT NOT NULL, fingerprint TEXT NOT NULL, version INTEGER NOT NULL,
                 order_indices TEXT NOT NULL, approved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY(scope,fingerprint,version))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS approved_schemas (
+                scope TEXT NOT NULL, fingerprint TEXT NOT NULL, block_index TEXT NOT NULL,
+                version INTEGER NOT NULL, schema_json TEXT NOT NULL,
+                approved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY(scope,fingerprint,block_index,version))""")
 
     def connect(self):
         return sqlite3.connect(self.path, timeout=2)
@@ -246,6 +251,22 @@ class Memory:
         with closing(self.connect()) as db, db:
             db.execute("INSERT OR REPLACE INTO approved_layouts(scope,fingerprint,version,order_indices) VALUES(?,?,?,?)",
                        (self.scope,fp,VERSION,json.dumps(indices)))
+
+    def get_schema(self, fp, block_id):
+        if not fp:
+            return None
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT schema_json FROM approved_schemas WHERE scope=? AND fingerprint=? AND block_index=? AND version=2",
+                             (self.scope,fp,block_id.split(":")[-1])).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def approve_schema(self, fp, block_id, schema):
+        from intelligence.geometry import valid_schema
+        if not isinstance(fp,str) or not re.fullmatch("[a-f0-9]{64}",fp) or not valid_schema(schema):
+            raise ValueError("Invalid fingerprint or semantic schema")
+        with closing(self.connect()) as db, db:
+            db.execute("INSERT OR REPLACE INTO approved_schemas(scope,fingerprint,block_index,version,schema_json) VALUES(?,?,?,?,?)",
+                       (self.scope,fp,block_id.split(":")[-1],2,json.dumps(schema)))
 
 
 def classify(pages):
@@ -339,6 +360,11 @@ def analyze(native, config=None):
         tables = [table_info(b["native"],b["id"]) for b in blocks if b["kind"] in TABLE_KINDS]
         order = [b["id"] for b in blocks]
         candidate,columns = spatial_order(blocks,width,height)
+        if candidate == order and columns is None and len(blocks) >= 2 and all(b["bbox_xyxy"] for b in blocks):
+            # Strictly disjoint vertical bands only; avoid forms and multi-column pages.
+            vertical = sorted(blocks, key=lambda b: b["bbox_xyxy"][1])
+            if all(x["bbox_xyxy"][3] <= y["bbox_xyxy"][1] for x,y in zip(vertical,vertical[1:])):
+                candidate = [b["id"] for b in vertical]
         fp = fingerprint(blocks,width,height,tables) if source=="blocks" else None
         selected,method = order,"native"
         issues = []
@@ -379,7 +405,7 @@ def analyze(native, config=None):
             links.append({"from":x["block_id"],"to":y["block_id"],"status":"candidate",
                           "reason":"adjacent_pages_matching_table_headers"})
     from intelligence.orchestrator import enrich
-    canonical, classification = enrich(native, pages, classify(pages))
+    canonical, classification = enrich(native, pages, classify(pages), memory)
     needs_review = classification["type"]=="unknown" or any(p["issues"] for p in pages) or canonical["review_required"]
     ai = {"status":"skipped","reason":"rules_only" if cfg["mode"]=="rules" else "no_review_trigger"}
     if cfg["mode"]=="hybrid" and classification["type"]=="unknown":
@@ -440,6 +466,12 @@ def main():
     approve.add_argument("--order",choices=["native","proposed"],required=True)
     approve.add_argument("--memory-db",type=Path,default=DEFAULT_DB)
     approve.add_argument("--scope",default="local")
+    approve_schema = sub.add_parser("approve-schema")
+    approve_schema.add_argument("result",type=Path)
+    approve_schema.add_argument("--page",type=int,required=True)
+    approve_schema.add_argument("--table",required=True,help="Native block ID, e.g. p1:b0")
+    approve_schema.add_argument("--memory-db",type=Path,default=DEFAULT_DB)
+    approve_schema.add_argument("--scope",default="local")
     args=ap.parse_args()
     if args.command=="analyze":
         data=analyze(read(args.native),{"mode":args.mode,"model":args.model,"memory_db":str(args.memory_db),"scope":args.scope})
@@ -453,6 +485,18 @@ def main():
         if canonical_out.resolve()!=args.native.resolve():
             save(canonical_out,data["canonical"])
         print(out)
+    elif args.command=="approve-schema":
+        data=read(args.result)
+        if data.get("schema_version")!=VERSION or data.get("memory",{}).get("scope")!=args.scope:
+            ap.error("Result version or scope mismatch")
+        p=next((p for p in data["pages"] if p["page"]==args.page),None)
+        if p is None or not p.get("fingerprint"):
+            ap.error("Page or eligible fingerprint not found")
+        schema=next((s["schema"] for s in data.get("canonical",{}).get("statements",[]) if s["schema"]["source_block"]==args.table),None)
+        if schema is None or not any(t["block_id"]==args.table for t in p["tables"]):
+            ap.error("No eligible source schema on this page")
+        Memory(args.memory_db,args.scope).approve_schema(p["fingerprint"],args.table,schema)
+        print("Approved semantic schema for exact layout fingerprint:",p["fingerprint"])
     else:
         data=read(args.result)
         if data.get("schema_version")!=VERSION or data.get("memory",{}).get("scope")!=args.scope:

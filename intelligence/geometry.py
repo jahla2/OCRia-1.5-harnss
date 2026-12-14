@@ -7,7 +7,8 @@ count of intersecting row anchors. No per-token boxes are fabricated.
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from statistics import median
-from .semantic import clean, MONEY_ROLES, REQUIRED, header_candidate, split_transactions, DATE_START, label
+import math
+from .semantic import clean, MONEY_ROLES, REQUIRED, ALIASES, header_candidate, split_transactions, DATE_START, label
 from .financial import money
 
 
@@ -48,6 +49,40 @@ def schema_for(table,width):
     return {"header_row":row,"columns":cols,"source_block":table["block_id"]}
 
 
+def valid_schema(schema):
+    if not isinstance(schema,dict) or not isinstance(schema.get("columns"),list):
+        return False
+    roles=[]
+    for c in schema["columns"]:
+        if not isinstance(c,dict) or c.get("role") not in ALIASES or c.get("alignment") not in ("left","right","center"):
+            return False
+        anchor=c.get("anchor")
+        if not isinstance(anchor,(int,float)) or not math.isfinite(anchor) or not 0<=anchor<=1:
+            return False
+        roles.append(c["role"])
+    return len(roles)==len(set(roles)) and REQUIRED.issubset(roles)
+
+
+def alignment_diagnostics(table,tagged,width,header_row):
+    """Infer left/center/right from stable same-column body geometry when available.
+    These are diagnostics, not automatic table repairs."""
+    result=[]
+    for role,c in tagged:
+        boxes=[v["bbox_xyxy"] for v in table["cells"] if v["row"]!=header_row and v["cell"]==c["cell"]
+               and valid_box(v.get("bbox_xyxy")) and clean(v["text"])]
+        if len(boxes)<3:
+            result.append({"role":role,"alignment":"unknown","samples":len(boxes)})
+            continue
+        values={"left":[b[0] for b in boxes],"right":[b[2] for b in boxes],"center":[(b[0]+b[2])/2 for b in boxes]}
+        dispersion={k:median(abs(x-median(v)) for x in v) for k,v in values.items()}
+        # Use semantic preference to break equal dispersion, not an arbitrary left edge.
+        pref="right" if role in MONEY_ROLES else "left"
+        best=min(values,key=lambda k:(dispersion[k],k!=pref))
+        result.append({"role":role,"alignment":best,"anchor_points":round(median(values[best]),3),
+                       "median_deviation_points":round(dispersion[best],3),"samples":len(boxes)})
+    return result
+
+
 def geometry_role(item,schema,width):
     b=item["bbox"]
     if not valid_box(b):
@@ -58,7 +93,7 @@ def geometry_role(item,schema,width):
         role=c["role"]
         if (role in MONEY_ROLES)!=numeric:
             continue
-        edge=b[2] if c["alignment"]=="right" else b[0]
+        edge=b[2] if c["alignment"]=="right" else (b[0]+b[2])/2 if c["alignment"]=="center" else b[0]
         delta=abs(edge-c["anchor"]*width)
         if delta<=max(5,width*.018):
             choices.append((delta,role))
@@ -96,6 +131,9 @@ def recover(table,schema,page,native_page,inherited=False):
           for i,(item,y) in enumerate(zip(amounts,centers))]
     issues=[]
     balance_sources={tuple(i["source"].values()) for i in amounts}
+    row_step=median([b-a for a,b in zip(centers,centers[1:])]) if len(centers)>1 else None
+    if row_step and any(b-a>1.7*row_step for a,b in zip(centers,centers[1:])):
+        issues.append("balance_row_gap_review")
     def nearest(y):
         j=bisect_left(centers,y)
         candidates=[i for i in (j-1,j) if 0<=i<len(centers)]
@@ -146,6 +184,8 @@ def recover(table,schema,page,native_page,inherited=False):
             continue
         if not process(item):
             issues.append("unassigned_native_cell")
+    if any(c.get("rowspan",1)>1 for c in table["cells"] if isinstance(c.get("rowspan",1),int)):
+        issues.append("native_row_span_review")
     # Recover text from page items only within the balance row band and known anchors.
     # Do not use text items to invent a monetary field or replace existing evidence.
     for i,obj in enumerate(native_page.get("text_items") or []):
@@ -169,6 +209,9 @@ def recover(table,schema,page,native_page,inherited=False):
         if existing and (t==existing["text"] or t in existing["text"]):
             continue
         if existing:
+            # Keep native evidence but surface conflicting source text for review.
+            if existing["source"].get("text_item_index") is not None:
+                rows[j]["issues"].append("multiple_source_fragments_"+role)
             continue
         process(item)
     for row in rows:
@@ -186,7 +229,7 @@ def recover(table,schema,page,native_page,inherited=False):
 def continuation_matches(table,schema,width):
     if not width:
         return False
-    # Must align all three money columns and have at least two balance rows.
+    # Must align balance plus at least one debit/payment column (one may be empty).
     if header_candidate(table["cells"])[0] is not None:
         return False
     counts=defaultdict(int)

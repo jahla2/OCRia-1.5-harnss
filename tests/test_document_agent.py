@@ -82,6 +82,11 @@ class AgentTests(unittest.TestCase):
             analyze(doc(),self.cfg)
             ai.assert_not_called()
             result=analyze(doc(),dict(self.cfg,mode="hybrid"))
+            ai.assert_not_called()
+            self.assertEqual(result["ai"]["status"],"skipped")
+            unknown=doc()
+            unknown["pages"][0]["blocks"][0]["text"]="Unlabeled document"
+            result=analyze(unknown,dict(self.cfg,mode="hybrid"))
             ai.assert_called_once()
             self.assertEqual(result["ai"]["status"],"unavailable")
             self.assertEqual(result["pages"][0]["selected_order"],result["pages"][0]["native_order"])

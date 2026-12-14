@@ -59,8 +59,24 @@ class V2Tests(unittest.TestCase):
     def test_ambiguous_split_abstains(self):
         native,pages=synthetic()
         pages[0]["tables"][0]["cells"][13]["text"]="3 Jan 2026 Payment on Invoice # A1 4 Jan 2026 Payment on Invoice # A2 5 Jan 2026 Payment on Invoice # A3"
-        # Independent unit test for explicit markers.
+        out,_=enrich(native,pages,{"type":"unknown"})
+        self.assertIn("ambiguous_merged_transaction_span",out["table_candidates"][0]["issues"])
+        self.assertTrue(out["review_required"])
         self.assertEqual(len(split_transactions("3 Jan 2026 Payment A 4 Jan 2026 Payment B")),2)
+
+    def test_semantic_memory_is_scoped(self):
+        from document_agent import Memory
+        from intelligence.geometry import schema_for
+        native,pages=synthetic()
+        pages[0]["fingerprint"]="a"*64
+        schema=schema_for(pages[0]["tables"][0],600)
+        with tempfile.TemporaryDirectory() as tmp:
+            db=Path(tmp)/"memory.db"
+            mem=Memory(db,"A")
+            mem.approve_schema("a"*64,"p1:b0",schema)
+            out,_=enrich(native,pages,{"type":"unknown"},mem)
+            self.assertEqual(out["semantic_memory_hits"],1)
+            self.assertIsNone(Memory(db,"B").get_schema("a"*64,"p1:b0"))
 
     def test_exact_money_and_markup(self):
         self.assertEqual(clean("<u>Invoice # A</u>"),"Invoice # A")
