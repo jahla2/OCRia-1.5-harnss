@@ -85,3 +85,7 @@ The rules agent runs by default; use `--profile agent_fast` for a single OCR par
 ## V2 statement recovery
 
 See [V2.md](V2.md). The agent now exports canonical.json with candidate transactions, source evidence, semantic headers, cross-page recovery and Decimal balance validation.
+
+## V2.1 quality and exports
+
+See [V2.1.md](V2.1.md) for evidence-level geometry, transaction completeness, review status, CSV and visual overlays.

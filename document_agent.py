@@ -342,7 +342,7 @@ def local_advice(pages, classification, cfg):
         return {"status":"unavailable","error_type":type(exc).__name__,"seconds":time.perf_counter()-start}
 
 
-def analyze(native, config=None):
+def analyze(native, config=None, word_boxes=None):
     cfg = dict(DEFAULTS,**(config or {}))
     if cfg["mode"] not in ("rules","hybrid"):
         raise ValueError("agent mode must be rules or hybrid")
@@ -406,7 +406,9 @@ def analyze(native, config=None):
                           "reason":"adjacent_pages_matching_table_headers"})
     from intelligence.orchestrator import enrich
     canonical, classification = enrich(native, pages, classify(pages), memory)
-    needs_review = classification["type"]=="unknown" or any(p["issues"] for p in pages) or canonical["review_required"]
+    from intelligence.quality import audit
+    audit(canonical,pages,native,word_boxes)
+    needs_review = canonical["review_required"]
     ai = {"status":"skipped","reason":"rules_only" if cfg["mode"]=="rules" else "no_review_trigger"}
     if cfg["mode"]=="hybrid" and classification["type"]=="unknown":
         ai = local_advice(pages,classification,cfg)
@@ -460,6 +462,9 @@ def main():
     run.add_argument("--memory-db",type=Path,default=DEFAULT_DB)
     run.add_argument("--scope",default="local")
     run.add_argument("--truth",type=Path)
+    run.add_argument("--word-boxes",type=Path,help="Optional existing word_boxes.json; use only from the same PDF/settings")
+    run.add_argument("--exports",action="store_true",help="Write CSV and SVG geometry maps")
+    run.add_argument("--preview-dir",type=Path,help="Optional existing screenshots for PNG overlay")
     approve = sub.add_parser("approve")
     approve.add_argument("result",type=Path)
     approve.add_argument("--page",type=int,required=True)
@@ -474,9 +479,13 @@ def main():
     approve_schema.add_argument("--scope",default="local")
     args=ap.parse_args()
     if args.command=="analyze":
-        data=analyze(read(args.native),{"mode":args.mode,"model":args.model,"memory_db":str(args.memory_db),"scope":args.scope})
+        words=read(args.word_boxes) if args.word_boxes else None
+        data=analyze(read(args.native),{"mode":args.mode,"model":args.model,"memory_db":str(args.memory_db),"scope":args.scope},words)
         if args.truth:
-            data["reading_order_evaluation"]=evaluate(data,read(args.truth))
+            truth=read(args.truth)
+            data["reading_order_evaluation"]=evaluate(data,truth)
+            from intelligence.quality import evaluate_fields
+            data["canonical"]["field_evaluation"]=evaluate_fields(data["canonical"],truth)
         out=args.output or args.native.with_name("intelligent.json")
         if out.resolve()==args.native.resolve():
             ap.error("Refusing to overwrite native OCR output")
@@ -484,6 +493,13 @@ def main():
         canonical_out=out.with_name(out.stem+"_canonical.json")
         if canonical_out.resolve()!=args.native.resolve():
             save(canonical_out,data["canonical"])
+        if args.exports or args.preview_dir:
+            from intelligence.exports import export_csv,export_svg,overlay_png
+            folder=out.with_name(out.stem+"_exports")
+            export_csv(folder/"transactions.csv",data["canonical"])
+            export_svg(folder,data["canonical"],data["pages"])
+            if args.preview_dir:
+                overlay_png(folder,data["canonical"],data["pages"],args.preview_dir)
         print(out)
     elif args.command=="approve-schema":
         data=read(args.result)

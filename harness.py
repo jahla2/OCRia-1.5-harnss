@@ -220,6 +220,8 @@ def parse_file(source, out, cfg, target, truth_path):
         try:
             agent_result = analyze(native, cfg["agent"])
             agent_result["reading_order_evaluation"] = evaluate(agent_result, truth)
+            from intelligence.quality import evaluate_fields
+            agent_result["canonical"]["field_evaluation"] = evaluate_fields(agent_result["canonical"], truth)
             write_json(out / "intelligent.json", agent_result)
             write_json(out / "canonical.json", agent_result["canonical"])
         except Exception as exc:
@@ -267,6 +269,23 @@ def parse_file(source, out, cfg, target, truth_path):
             word_pages.append({"page": page.page_num, "words": words})
         write_json(out / "word_boxes.json", {"coordinate_space": "top-left PDF points", "pages": word_pages})
         extra["word_boxes_seconds"] = time.perf_counter() - word_start
+    # Optional refinement uses already-generated words; never triggers an extra OCR pass.
+    if agent_result and "canonical" in agent_result and cfg.get("word_boxes"):
+        refinement_start=time.perf_counter()
+        from intelligence.quality import audit
+        audit(agent_result["canonical"],agent_result["pages"],native,read_json(out/"word_boxes.json"))
+        agent_result["review_required"]=agent_result["canonical"]["review_required"]
+        write_json(out/"intelligent.json",agent_result)
+        write_json(out/"canonical.json",agent_result["canonical"])
+        extra["geometry_refinement_seconds"]=time.perf_counter()-refinement_start
+    if agent_result and "canonical" in agent_result:
+        export_start=time.perf_counter()
+        from intelligence.exports import export_csv,export_svg,overlay_png
+        export_csv(out/"transactions.csv",agent_result["canonical"])
+        if cfg["screenshots"]:
+            export_svg(out/"canonical_previews",agent_result["canonical"],agent_result["pages"])
+            overlay_png(out/"canonical_previews",agent_result["canonical"],agent_result["pages"],out/"pages")
+        extra["agent_export_seconds"]=time.perf_counter()-export_start
     result = {
         "schema_version": 1, "status": "ok", "source": source.name, "source_sha256": file_hash(source),
         "model": "OCRia-nano-1.5" if cfg["backend"] == "ocria-nano" else "Tesseract",
@@ -281,6 +300,8 @@ def parse_file(source, out, cfg, target, truth_path):
         "agent_status": ("error" if "error" in agent_result else "ok") if agent_result is not None else "disabled",
         "agent_seconds": extra.get("agent_seconds"),
         "agent_review_required": agent_result.get("review_required") if agent_result else None,
+        "canonical_status": agent_result.get("canonical",{}).get("status") if agent_result else None,
+        "transactions_csv": "transactions.csv" if agent_result and "canonical" in agent_result else None,
         "agent_memory_hits": agent_result.get("memory", {}).get("hits") if agent_result else None,
         "word_boxes_json": "word_boxes.json" if cfg.get("word_boxes") else None,
         "markdown": "document.md" if cfg["markdown"] else None, "pages": page_results,
