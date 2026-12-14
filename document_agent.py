@@ -480,6 +480,12 @@ def main():
     args=ap.parse_args()
     if args.command=="analyze":
         words=read(args.word_boxes) if args.word_boxes else None
+        if words is not None:
+            expected=words.get("native_json_sha256")
+            if expected and hashlib.sha256(args.native.read_bytes()).hexdigest()!=expected:
+                ap.error("Word-box sidecar belongs to a different native JSON")
+            if not expected:
+                print("WARNING: legacy sidecar has no source hash; verify same PDF and settings.")
         data=analyze(read(args.native),{"mode":args.mode,"model":args.model,"memory_db":str(args.memory_db),"scope":args.scope},words)
         if args.truth:
             truth=read(args.truth)

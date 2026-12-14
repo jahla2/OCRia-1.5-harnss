@@ -46,7 +46,7 @@ class PageEvidence:
             t=clean(obj.get("text"))
             if not t or not b:
                 return
-            key=(t,tuple(round(v,2) for v in b))
+            key=(source["kind"],t,tuple(round(v,2) for v in b))
             if key not in seen:
                 seen.add(key)
                 self.tokens.append({"text":t,"bbox":b,"source":source})
@@ -71,27 +71,31 @@ class PageEvidence:
         if not target or not valid(outer):
             return None
         candidates=[t for t in self.tokens[bisect_left(self.ys,lo):bisect_right(self.ys,hi)]
-                    if contained(t["bbox"],outer,3)]
-        candidates.sort(key=lambda t:t["bbox"][0])
-        matches=[]
-        for i,t in enumerate(candidates):
-            if anchor is not None and abs(t["bbox"][0]-anchor)>12:
-                continue
-            parts=[]
-            for u in candidates[i:i+min(64,len(target)+1)]:
-                if parts and u["bbox"][0]<parts[-1]["bbox"][2]-2:
-                    break
-                parts.append(u)
-                joined=clean(" ".join(p["text"] for p in parts))
-                if joined==target:
-                    matches.append(parts[:])
-                    break
-                if not target.startswith(joined+" "):
-                    break
-        # Distinct overlapping sources can be ambiguous; never select arbitrarily.
-        if len(matches)!=1:
-            return None
-        return union([t["bbox"] for t in matches[0]]),[t["source"] for t in matches[0]]
+                    if contained(t["bbox"],outer,3) and t["bbox"][1]>=lo-3 and t["bbox"][3]<=hi+3]
+        # Search independent evidence layers to avoid overlapping a full native
+        # text item with its component sidecar words. Prefer native evidence.
+        for kinds in ({"native_word","native_text_item"},{"word_boxes_sidecar"}):
+            layer=sorted((t for t in candidates if t["source"]["kind"] in kinds),key=lambda t:t["bbox"][0])
+            matches=[]
+            for i,t in enumerate(layer):
+                if anchor is not None and abs(t["bbox"][0]-anchor)>12:
+                    continue
+                parts=[]
+                for u in layer[i:i+min(64,len(target)+1)]:
+                    if parts and u["bbox"][0]<parts[-1]["bbox"][2]-2:
+                        break
+                    parts.append(u)
+                    joined=clean(" ".join(p["text"] for p in parts))
+                    if joined==target:
+                        matches.append(parts[:])
+                        break
+                    if not target.startswith(joined+" "):
+                        break
+            if len(matches)>1:
+                return None
+            if len(matches)==1:
+                return union([t["bbox"] for t in matches[0]]),[t["source"] for t in matches[0]]
+        return None
 
 
 def tx_kind(fields):
@@ -152,6 +156,8 @@ RECOVERY_EVENTS={"merged_transaction_span_recovered_candidate","header_recovered
 
 def audit(canonical,pages,native,word_boxes=None):
     side={p["page"]:p.get("words",[]) for p in (word_boxes or {}).get("pages",[])}
+    if word_boxes is not None and (word_boxes.get("coordinate_space")!="top-left PDF points" or set(side)!={p["page"] for p in native["pages"]}):
+        raise ValueError("Word-box sidecar coordinate space or page selection does not match native JSON")
     indices={p["page"]:PageEvidence(p,side.get(p["page"])) for p in native["pages"]}
     counts=Counter()
     for statement in canonical["statements"]:
@@ -176,7 +182,7 @@ def audit(canonical,pages,native,word_boxes=None):
                 coarse=False
                 recovered=False
                 for role,field in row["fields"].items():
-                    b=field.get("bbox")
+                    b=field.get("source_bbox",field.get("bbox"))
                     if field.get("derived_from_span"):
                         recovered=True
                         # The original cell/source span is always retained.
@@ -188,6 +194,8 @@ def audit(canonical,pages,native,word_boxes=None):
                             field["bbox"],field["geometry_sources"]=match
                             field["evidence_status"]="exact_text_geometry_match"
                         else:
+                            field["bbox"]=b
+                            field.pop("geometry_sources",None)
                             field["evidence_status"]="shared_source_span"
                             coarse=True
                     elif field.get("derived_from_fragments"):

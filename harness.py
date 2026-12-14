@@ -267,14 +267,20 @@ def parse_file(source, out, cfg, target, truth_path):
                       "height": word.height, "text_item_index": i}
                      for i, item in enumerate(page.text_items) for word in (item.words or [])]
             word_pages.append({"page": page.page_num, "words": words})
-        write_json(out / "word_boxes.json", {"coordinate_space": "top-left PDF points", "pages": word_pages})
+        write_json(out / "word_boxes.json", {"coordinate_space": "top-left PDF points", "native_json_sha256": file_hash(native_path), "pages": word_pages})
         extra["word_boxes_seconds"] = time.perf_counter() - word_start
     # Optional refinement uses already-generated words; never triggers an extra OCR pass.
     if agent_result and "canonical" in agent_result and cfg.get("word_boxes"):
         refinement_start=time.perf_counter()
         from intelligence.quality import audit
-        audit(agent_result["canonical"],agent_result["pages"],native,read_json(out/"word_boxes.json"))
-        agent_result["review_required"]=agent_result["canonical"]["review_required"]
+        try:
+            import copy
+            refined=copy.deepcopy(agent_result["canonical"])
+            audit(refined,agent_result["pages"],native,read_json(out/"word_boxes.json"))
+            agent_result["canonical"]=refined
+            agent_result["review_required"]=refined["review_required"]
+        except (ValueError,KeyError,TypeError) as exc:
+            agent_result["geometry_refinement_error"]=type(exc).__name__
         write_json(out/"intelligent.json",agent_result)
         write_json(out/"canonical.json",agent_result["canonical"])
         extra["geometry_refinement_seconds"]=time.perf_counter()-refinement_start

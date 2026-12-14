@@ -21,3 +21,9 @@ output/
 memory/
 *.sqlite3
 *.sqlite3-*
+
+# Additional local exports (may contain customer data)
+*_exports/
+canonical_previews/
+transactions.csv
+*_canonical.json
