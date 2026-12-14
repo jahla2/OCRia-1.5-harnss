@@ -41,8 +41,35 @@
     },
     "cpu_single": {
       "num_workers": 1
+    },
+    "agent_fast": {
+      "dpi": 250,
+      "num_workers": 4,
+      "markdown": false,
+      "screenshots": false,
+      "extract_images": false,
+      "extract_vector_graphics": false,
+      "extract_annotations": false,
+      "extract_form_fields": false,
+      "extract_structure_tree": false,
+      "extract_content_bounds": false,
+      "extract_text_metadata": false,
+      "complexity": false,
+      "word_boxes": false,
+      "extract_xfa_packets": false,
+      "extract_blocks": true
     }
   },
   "word_boxes": true,
-  "extract_xfa_packets": true
+  "extract_xfa_packets": true,
+  "agent": {
+    "enabled": true,
+    "mode": "rules",
+    "model": "qwen3.5:0.8b",
+    "scope": "local",
+    "ai_timeout_seconds": 8,
+    "ai_threads": 4,
+    "ai_max_tokens": 128,
+    "ai_max_chars": 6000
+  }
 }

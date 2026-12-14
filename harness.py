@@ -213,6 +213,18 @@ def parse_file(source, out, cfg, target, truth_path):
             "accuracy": aggregate([score]) if score is not None else None})
     (out / "text.txt").write_text("\n\n".join(p.get("text", "") for p in pages), encoding="utf-8")
     extra = {}
+    agent_result = None
+    if cfg.get("agent", {}).get("enabled", False):
+        from document_agent import analyze, evaluate
+        agent_start = time.perf_counter()
+        try:
+            agent_result = analyze(native, cfg["agent"])
+            agent_result["reading_order_evaluation"] = evaluate(agent_result, truth)
+            write_json(out / "intelligent.json", agent_result)
+        except Exception as exc:
+            agent_result = {"error": type(exc).__name__, "status": "error"}
+            write_json(out / "intelligent.json", agent_result)
+        extra["agent_seconds"] = time.perf_counter() - agent_start
     if cfg["markdown"]:
         margs = base_args(source, cfg, target) + ["--format", "markdown", "-o", out / "document.md",
                                                     "--image-mode", "off"]
@@ -263,6 +275,11 @@ def parse_file(source, out, cfg, target, truth_path):
         "total_wall_seconds": time.perf_counter() - start, "extra_timings": extra,
         "accuracy": aggregate(evaluated), "ground_truth_pages": len(truth_pages),
         "native_json": "native.json", "plain_text": "text.txt",
+        "intelligent_json": "intelligent.json" if agent_result is not None else None,
+        "agent_status": ("error" if "error" in agent_result else "ok") if agent_result is not None else "disabled",
+        "agent_seconds": extra.get("agent_seconds"),
+        "agent_review_required": agent_result.get("review_required") if agent_result else None,
+        "agent_memory_hits": agent_result.get("memory", {}).get("hits") if agent_result else None,
         "word_boxes_json": "word_boxes.json" if cfg.get("word_boxes") else None,
         "markdown": "document.md" if cfg["markdown"] else None, "pages": page_results,
     }
@@ -285,6 +302,10 @@ def main():
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--no-previews", action="store_true")
     ap.add_argument("--no-word-boxes", action="store_true")
+    ap.add_argument("--agent", choices=["off", "rules", "hybrid"], help="Local document intelligence mode")
+    ap.add_argument("--agent-model", choices=["qwen3.5:0.8b", "qwen3.5:2b"])
+    ap.add_argument("--memory-scope", help="Isolate approved templates by customer or test dataset")
+    ap.add_argument("--memory-db", type=Path)
     args = ap.parse_args()
     cfg = read_json(args.config)
     profiles = cfg.pop("profiles")
@@ -295,6 +316,21 @@ def main():
                      ("ort_threads", args.ort_threads), ("backend", args.backend)):
         if val is not None:
             cfg[key] = val
+    from document_agent import DEFAULTS as AGENT_DEFAULTS
+    agent_cfg = dict(AGENT_DEFAULTS, **cfg.get("agent", {}))
+    if args.agent:
+        agent_cfg["enabled"] = args.agent != "off"
+        if agent_cfg["enabled"]:
+            agent_cfg["mode"] = args.agent
+    if args.agent_model:
+        agent_cfg["model"] = args.agent_model
+    if args.memory_scope:
+        agent_cfg["scope"] = args.memory_scope
+    if args.memory_db:
+        agent_cfg["memory_db"] = str(args.memory_db.resolve())
+    cfg["agent"] = agent_cfg
+    if agent_cfg["enabled"]:
+        cfg["extract_blocks"] = True
     if args.no_previews:
         cfg["screenshots"] = cfg["markdown"] = False
     if args.no_word_boxes:
@@ -326,7 +362,7 @@ def main():
             try:
                 result = parse_file(source, out, cfg, args.pages, truth)
                 row = {k: result[k] for k in ("status", "parsed_pages", "parse_wall_seconds",
-                                             "pages_per_second", "accuracy")}
+                                             "pages_per_second", "accuracy", "agent_status", "agent_seconds", "agent_memory_hits", "agent_review_required")}
             except Exception as exc:
                 row = {"status": "error", "error": str(exc)}
                 write_json(out / "result.json", row)

@@ -77,3 +77,7 @@ The sample is a generated image-only PDF, useful for a smoke test but not eviden
 - Upstream code and CPU thread tuning: https://github.com/run-llama/liteparse
 
 Validation status: authored against published documentation. Real model inference and local hardware performance must be verified by running the commands above.
+
+## Offline document intelligence agent
+
+The rules agent runs by default; use `--profile agent_fast` for a single OCR parse with layout extraction and local memory. Use `--agent off` for a control or `--agent hybrid` for optional Ollama advice. See [AGENT.md](AGENT.md) for setup, approval, scope isolation and benchmarks.

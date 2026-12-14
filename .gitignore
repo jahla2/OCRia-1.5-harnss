@@ -16,3 +16,8 @@ output/
 *.tiff
 *.onnx
 .env
+
+# Agent memory and local database files
+memory/
+*.sqlite3
+*.sqlite3-*
