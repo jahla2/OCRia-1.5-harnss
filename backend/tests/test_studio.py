@@ -261,10 +261,17 @@ class WorkflowTests(unittest.TestCase):
         with self.store.connection() as c:
             c.execute("UPDATE results SET native_sha256=? WHERE job_id=?",(hashlib.sha256(native.read_bytes()).hexdigest(),self.jid))
         url=f"/api/jobs/{self.jid}/agent-analysis"
+        from backend.app.agent_service import execute,pending_automatic
+        self.assertEqual(pending_automatic(self.store),self.jid)
+        self.assertIsNone(self.client.get(url).json()["automatic"])
+        with patch("backend.app.agent_graph.ollama_chat",side_effect=OSError("offline")):
+            execute(self.store,self.jid,kind="automatic")
         a=self.client.get(url)
         self.assertEqual(a.status_code,200)
         automatic=a.json()["automatic"]
-        self.assertEqual(automatic["analysis"]["model_status"],"skipped")
+        self.assertEqual(automatic["analysis"]["model_status"],"unavailable")
+        self.assertIsNone(pending_automatic(self.store))
+        self.assertTrue(self.client.get(f"/api/jobs/{self.jid}/metadata").json()["automatic_analysis_ready"])
         self.assertEqual(self.client.get(url).json()["automatic"]["id"],automatic["id"])
         response=self.client.post(url,json={"prompt":"Find text: Alpha Ltd","mode":"fast"})
         self.assertEqual(response.status_code,201)

@@ -82,6 +82,48 @@ class EvidenceTests(unittest.TestCase):
 
 
 class GraphTests(unittest.TestCase):
+    def test_automatic_missing_fields_use_internal_prompt(self):
+        from backend.app.agent_graph import run
+        n,t,m=fixture()
+        calls=[]
+        def provider(model,messages,timeout):
+            calls.append(messages)
+            self.assertIn("Automatically extract only these unresolved fields",messages[1]["content"])
+            return {"message":{"tool_calls":[{"function":{"name":"submit_fields","arguments":{"fields":[{"field":"supplier","id":"p1:text:1","quote":"Alpha Ltd"}]}}}]}}
+        a=run(n,t,m,mode="automatic",provider=provider)
+        self.assertTrue(calls)
+        self.assertNotIn("supplier",a["requested_fields"])
+        self.assertEqual(a["selected"],[])
+
+    def test_automatic_complete_document_skips_model(self):
+        from backend.app.agent_graph import run
+        from backend.app.agent_improvement import enrich
+        n,t,m=fixture()
+        for field,value in (("customer","Buyer Ltd"),("currency","NZD"),("document_date","2026-07-31")):
+            m["fields"][field]=[{"value":value,"page":1,"source":{"text_item_index":1},"rule":"fixture"}]
+        a=run(n,t,enrich(n,m),mode="automatic",provider=lambda *args:self.fail("unexpected model call"))
+        self.assertEqual(a["model_status"],"skipped")
+        self.assertEqual(a["requested_fields"],[])
+
+    def test_automatic_suggestions_preserve_original(self):
+        from backend.app.agent_improvement import suggestions
+        m={"fields":{"supplier":[],"unassigned_parties":[{"value":"Alpha Ltd"}]}}
+        original=copy.deepcopy(m)
+        a={"requested_fields":["supplier"],"selected":[{"field":"supplier","source_value":"Alpha Ltd","evidence":{"id":"p1:text:0","text":"Alpha Ltd","page":1}}]}
+        updated,added=suggestions(m,a)
+        self.assertEqual(m,original)
+        self.assertEqual(updated["fields"]["supplier"][0]["value"],"Alpha Ltd")
+        self.assertEqual(len(added),1)
+
+    def test_automatic_timeout_keeps_rules(self):
+        from backend.app.agent_graph import run
+        def timeout(*args):
+            raise TimeoutError("local inference timed out")
+        a=run(*fixture(),mode="automatic",provider=timeout)
+        self.assertEqual(a["model_status"],"timeout")
+        self.assertEqual(a["overview"]["document_type"],"statement")
+        self.assertEqual(a["financial_checks"][0]["calculated_sum"],"304.35")
+
     def test_model_tool_loop(self):
         from backend.app.agent_graph import run
         replies=iter([

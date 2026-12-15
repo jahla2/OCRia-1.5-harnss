@@ -93,7 +93,7 @@ function App(){
   const deletions=useResource("/api/deletions",10000);
   const [removedSessions,setRemovedSessions]=useState([]),[removedDocs,setRemovedDocs]=useState([]);
   const visibleSessions=(sessions.data||[]).filter(s=>!removedSessions.includes(s.id));
-  const [sid,setSid]=useState(""),[did,setDid]=useState(""),[newSession,setNewSession]=useState(false),[files,setFiles]=useState([]),[mode,setMode]=useState("rules");
+  const [sid,setSid]=useState(""),[did,setDid]=useState(""),[newSession,setNewSession]=useState(false),[files,setFiles]=useState([]),[mode]=useState("rules");
   const [busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState(""),[tab,setTab]=useState("document"),[page,setPage]=useState(1),[selected,setSelected]=useState(null);
   const docs=useResource(sid?"/api/sessions/"+sid+"/documents":null,1500);
   const visibleDocs=(docs.data||[]).filter(d=>!removedDocs.includes(d.id));
@@ -201,7 +201,7 @@ function App(){
         <div className="session-heading"><div><h2>{session?.name||"Processing session"}</h2><p>Multi-vendor workspace · Document-level currency, supplier and dates</p></div><span className="pill">Local single-user workspace</span></div>
         <div className="metric-grid"><Metric name="Registered files" value={docs.data?visibleDocs.length:"—"} detail="Current session"/><Metric name="Queued / running" value={pending} detail="Worker jobs"/><Metric name="Awaiting review" value={review} detail="Human verification"/><Metric name="Approved" value={docs.data?visibleDocs.filter(d=>d.job_status==="approved").length:"—"} detail="Recorded decisions"/></div>
         <section className="panel registry"><div className="panel-head"><div><h2>Document registry</h2><small>Register PDFs and run the existing CPU pipeline</small></div><span className="pill">PDF · max 100 MiB each</span></div>
-          <div className="upload-row"><label className="file-picker"><Icon name="upload"/><span>{files.length?files.length+" PDF(s) selected":"Choose PDF files"}</span><input key={sid+":"+files.length} type="file" accept=".pdf,application/pdf" multiple disabled={busy} onChange={e=>setFiles(Array.from(e.target.files||[]))}/></label><label className="mode-label">Processing mode<select value={mode} disabled={busy} onChange={e=>setMode(e.target.value)}><option value="rules">Rules · fast</option><option value="hybrid">Hybrid · local Qwen</option></select></label><button className="primary" disabled={busy||!files.length} onClick={upload}><Icon name="upload"/>{busy?"Working…":"Upload & process"}</button></div>
+          <div className="upload-row"><label className="file-picker"><Icon name="upload"/><span>{files.length?files.length+" PDF(s) selected":"Choose PDF files"}</span><input key={sid+":"+files.length} type="file" accept=".pdf,application/pdf" multiple disabled={busy} onChange={e=>setFiles(Array.from(e.target.files||[]))}/></label><span className="pill">Automatic document intelligence</span><button className="primary" disabled={busy||!files.length} onClick={upload}><Icon name="upload"/>{busy?"Working…":"Upload & process"}</button></div>
           {files.length>0&&<small className="selected-files">{files.map(f=>f.name).join(" · ")}</small>}
           <div className="registry-list">{visibleDocs.length===0?<p className="muted registry-empty">No documents registered yet.</p>:visibleDocs.map(d=><div key={d.id} className={"document-entry "+(did===d.id?"active-doc":"")}><button disabled={busy} onClick={()=>{setSelected(null);setPage(1);setDid(d.id)}} className="document-row"><span className="document-icon"><Icon name="file" size={22}/></span><span className="document-name"><strong>{d.name}</strong><small>{(d.size/1024/1024).toFixed(2)} MB · {d.verified_metadata?.supplier||"Vendor not verified"}{d.verified_metadata?.currency?" · "+d.verified_metadata.currency:""}</small></span><Badge value={d.job_status}/><Icon name="right"/></button><button className="document-delete" disabled={busy||ACTIVE.has(d.job_status)} onClick={()=>removeDocument(d)} title={ACTIVE.has(d.job_status)?"Wait until processing completes":"Delete document and stored files"} aria-label={"Delete document "+d.name}><Icon name="trash" size={17}/></button></div>)}</div>
         </section>
@@ -230,7 +230,7 @@ function App(){
         </div>}
         </>}
       </div>
-      <footer className="main-footer">OCRia Studio v4.1 · Data stays on this machine · Financial consolidation and external reconciliation are not yet implemented.</footer>
+      <footer className="main-footer">OCRia Studio v4.2 · Data stays on this machine · Financial consolidation and external reconciliation are not yet implemented.</footer>
     </main>
   </div>
 }

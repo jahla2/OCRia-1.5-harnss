@@ -91,6 +91,9 @@ def suggestions(metadata,analysis):
             if value not in CURRENCIES:
                 continue
         elif field=="document_date":
+            # A transaction date must not be promoted to a document date.
+            if not re.search(r"\b(?:as at|as of|invoice date|statement date|document date|issued date|date issued)\b",selected["evidence"]["text"],re.I):
+                continue
             value=iso(value)
             if value is None:
                 continue

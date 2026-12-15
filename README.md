@@ -117,3 +117,7 @@ See [V2.1.md](V2.1.md) for evidence-level geometry, transaction completeness, re
 ## V4 local document agent
 
 [Evidence-grounded analysis, local model tools and testing](docs/V4_AGENT.md).
+
+## Automatic document intelligence
+
+[V4.2 automatic extraction enrichment](docs/V4.2_AUTOMATIC.md).

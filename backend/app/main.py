@@ -243,7 +243,12 @@ def create_app(root=None):
     @app.get("/api/jobs/{jid}/source-tables")
     def original_tables(jid:str):
         native,_=native_for(store,jid)
-        return source_tables(native)
+        result=source_tables(native)
+        automatic=default_analysis(store,jid)
+        roles={t["table_id"]:t["role"] for t in (automatic or {}).get("analysis",{}).get("improvements",{}).get("table_roles",[])}
+        for table in result["tables"]:
+            table["suggested_role"]=roles.get(table["id"])
+        return result
 
     @app.get("/api/jobs/{jid}/pages")
     def page_geometry(jid:str):

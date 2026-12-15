@@ -1,6 +1,5 @@
-import React,{useEffect,useState} from "react";
-import {useResource,post} from "./api.js";
-const defaults=["Identify the supplier, customer, statement date and currency. Select exact evidence for each field.","Find the outstanding balance and inspect the relevant source table.","Explain which table is the main transaction table and identify its printed column headings using evidence.","Find invoice number and total using exact source evidence."];
+import React from "react";
+import {useResource} from "./api.js";
 function label(s){return String(s??"unknown").replaceAll("_"," ")}
 function EvidenceButton({item,onSelect}){
   if(!item)return null;
@@ -22,14 +21,15 @@ function Report({record,onSelect}){
   return <div className="agent-report">
     <div className="agent-kpis"><div><small>Analysis type</small><strong>{label(o.document_type)}</strong></div><div><small>Evidence items</small><strong>{o.evidence_count??"—"}</strong></div><div><small>Analysis time</small><strong>{a.elapsed_ms} ms</strong></div></div>
     <p className="muted">{o.pages} pages · {o.table_count} tables · {o.images} image references · {a.model_rounds} model rounds · {a.model_tool_calls} model tool calls</p>
-    {record.prompt&&<div className="quality-card"><small>Saved prompt</small><p>{record.prompt}</p><strong>Model: {a.model||"none"} · {label(a.model_status)}</strong></div>}
-    {a.mode==="agent"&&a.model_status!=="grounded_selection"&&<p className="notice">No guarantee of a completed semantic answer. Inspect tool observations below. If the model is unavailable, check Ollama; if the budget was reached, use a more focused prompt.</p>}
+    <div className="quality-card"><strong>Automatic extraction · {label(a.model_status)}</strong><small>{a.model_rounds?"Local model used for unresolved fields.":"No successful model request recorded."} Original evidence is preserved.</small></div>
+    {["timeout","unavailable","http_error","invalid_response","budget_reached","model_busy","no_grounded_selection"].includes(a.model_status)&&<p className="notice">Automatic model enrichment was incomplete. Deterministic extraction remains available; unresolved fields require review.</p>}
     <h3>Schema and extraction candidates</h3>
     <div className="chips">{(o.schema_fields||[]).map(f=><span key={f}>{label(f)}</span>)}</div>
     {Object.entries(o.candidates||{}).map(([field,values])=><div className="quality-card" key={field}><h4>{label(field)}</h4>{values.map((c,i)=><div key={i}><strong>{c.candidate}</strong><small> · {label(c.rule)} · suggested</small>{(c.evidence||[]).map(e=><EvidenceButton key={e.id} item={e} onSelect={onSelect}/>)}</div>)}</div>)}
     {(o.fields_without_unique_candidate||[]).length>0&&<p className="notice">Missing or ambiguous candidates: {o.fields_without_unique_candidate.map(label).join(", ")}.</p>}
-    <h3>Selected evidence from prompt</h3>
-    {a.selected?.length?a.selected.map((s,i)=><div className="quality-card" key={i}><small>{label(s.field)} · unverified model selection</small><strong>{s.source_value}</strong><EvidenceButton item={s.evidence} onSelect={onSelect}/></div>):<p className="muted">No model-selected fields. The automatic report and tool observations remain available.</p>}
+    <h3>Accepted automatic model suggestions</h3>
+    {a.improvements?.added_model_candidates?.length?a.improvements.added_model_candidates.map((s,i)=><div className="quality-card" key={i}><small>{label(s.field)} · unverified suggestion</small><strong>{s.candidate.value}</strong>{s.candidate.evidence.map(e=><EvidenceButton key={e.id} item={e} onSelect={onSelect}/>)}</div>):<p className="muted">No additional accepted model suggestions. Existing source candidates are retained.</p>}
+    <h3>Table understanding</h3>{(a.improvements?.table_roles||[]).map(t=><div className="quality-card" key={t.table_id}><strong>{label(t.role)}</strong><small>{t.table_id} · suggested</small>{t.headings.map(e=><EvidenceButton key={e.id} item={e} onSelect={onSelect}/>)}</div>)}
     <h3>Source tables</h3>
     {(a.tables||[]).map(t=><details className="quality-card" key={t.id}><summary>{t.id} · page {t.page} · {t.rows} rows</summary>{t.headings.map(e=><EvidenceButton item={e} key={e.id} onSelect={onSelect}/>)}<small>{t.issues.join(", ")}</small></details>)}
     <h3>Advisory financial checks</h3>
@@ -39,30 +39,12 @@ function Report({record,onSelect}){
   </div>
 }
 export default function AgentAnalysis({jobId,onSelect}){
-  const path="/api/jobs/"+jobId+"/agent-analysis";
-  const data=useResource(path);
-  const [prompt,setPrompt]=useState(""),[mode,setMode]=useState("agent"),[model,setModel]=useState("qwen3.5:0.8b");
-  const [current,setCurrent]=useState(null),[view,setView]=useState("automatic"),[busy,setBusy]=useState(false),[error,setError]=useState("");
-  useEffect(()=>{if(data.data?.latest_prompt)setCurrent(v=>!v||data.data.latest_prompt.created_at>=v.created_at?data.data.latest_prompt:v)},[data.data]);
-  async function submit(e){
-    e.preventDefault();setBusy(true);setError("");
-    try{
-      const result=await post(path,{prompt:prompt.trim(),mode,model});
-      setCurrent(result);setView("prompt");
-    }catch(err){setError(err.message)}finally{setBusy(false)}
-  }
+  const data=useResource("/api/jobs/"+jobId+"/agent-analysis",2500);
   return <div className="tab-content agent-analysis">
-    <h3>Document agent</h3>
-    <p className="notice">Read-only tools inspect this PDF's saved native evidence. Local model results are suggestions, not approvals. No OCR rerun.</p>
-    <form className="agent-form" onSubmit={submit}>
-      <label>Prompt<textarea required maxLength={1000} value={prompt} onChange={e=>setPrompt(e.target.value)} placeholder={mode==="fast"?"Find text: Balance due":"Ask the agent to identify fields or inspect a table"}/></label>
-      <div className="button-row">{defaults.map((p,i)=><button type="button" key={i} className="small-button" disabled={busy} onClick={()=>{setPrompt(p);setMode("agent")}}>{["Identify parties","Inspect balance","Understand tables","Extract invoice"][i]}</button>)}</div>
-      <div className="button-row"><select aria-label="Agent mode" disabled={busy} value={mode} onChange={e=>setMode(e.target.value)}><option value="agent">Local agent · tool calling</option><option value="fast">Fast · exact text search</option></select>{mode==="agent"&&<select aria-label="Local model" disabled={busy} value={model} onChange={e=>setModel(e.target.value)}><option>qwen3.5:0.8b</option><option>qwen3.5:2b</option></select>}<button className="primary" disabled={busy||!prompt.trim()}>{busy?"Analyzing…":"Run analysis"}</button></div>
-      {mode==="fast"&&<small>Enter Find text: followed by a literal source phrase. No LLM calls.</small>}
-    </form>
-    {(error||data.error)&&<p className="error" role="alert">{error||data.error}</p>}
-    <div className="button-row"><button className={"small-button "+(view==="automatic"?"content-active":"")} onClick={()=>setView("automatic")}>Automatic analysis</button><button className={"small-button "+(view==="prompt"?"content-active":"")} disabled={!current} onClick={()=>setView("prompt")}>Latest prompt</button><button className="small-button" onClick={data.refresh}>Refresh</button></div>
-    {data.loading&&!data.data&&<p>Loading analysis…</p>}
-    <Report record={view==="automatic"?data.data?.automatic:current} onSelect={onSelect}/>
+    <h3>Automatic document intelligence</h3>
+    <p className="notice">Runs automatically after OCR. The agent inspects native evidence, selects tools for unresolved fields and saves suggested improvements. No user prompt or analysis button is required.</p>
+    {data.error&&<p className="error">{data.error}</p>}
+    {!data.data?.automatic&&!data.error&&<p className="muted">Waiting for the processing worker to complete automatic enrichment. Older documents are analyzed from saved OCR evidence when the worker is idle.</p>}
+    <Report record={data.data?.automatic} onSelect={onSelect}/>
   </div>
 }

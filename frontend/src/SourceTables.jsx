@@ -36,7 +36,7 @@ export default function SourceTables({resource,selected,onSelect,page,showFinanc
     {resource.loading&&!resource.data&&<p>Loading original tables…</p>}
     {resource.data&&!tables.length&&<p className="notice">No structured source table was returned. Inspect Document → Full text or Text evidence. Financial rows are not substituted for source values.</p>}
     {tables.map(t=><article className="document-block" key={t.id}>
-      <div className="block-title"><span>Page {t.page} · {t.kind==="native_table"?"Native table":t.kind==="source_geometry"?"Source text grouped by observed geometry":"Unresolved native grid"}</span><small>{t.rows.length} rows</small></div>
+      <div className="block-title"><span>Page {t.page} · {t.kind==="native_table"?"Native table":t.kind==="source_geometry"?"Source text grouped by observed geometry":"Unresolved native grid"}</span><small>{t.rows.length} rows{t.suggested_role?" · "+t.suggested_role.replaceAll("_"," ")+" (suggested)":""}</small></div>
       {t.kind==="source_geometry"&&<p className="notice">Original text items only. Ambiguous items are listed below, never split or calculated.</p>}
       {(t.header.length>0||t.rows.length>0)&&<div className="native-table-scroll"><table className="native-table"><thead>{t.header.length>0&&<tr>{t.header.map((c,j)=>renderCell(t,c,"header",0,j,"th"))}</tr>}</thead><tbody>{t.rows.map((row,i)=>match(row)?<tr key={i}>{row.map((c,j)=>renderCell(t,c,"rows",i,j,"td"))}</tr>:null)}</tbody></table></div>}
       {t.kind==="unresolved_grid"&&<pre className="full-text">{(t.lines||[]).map(l=>typeof l==="string"?l:JSON.stringify(l)).join("\n")||"No structured rows returned."}</pre>}
