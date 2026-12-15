@@ -113,3 +113,7 @@ See [V2.1.md](V2.1.md) for evidence-level geometry, transaction completeness, re
 ## Source-first review
 
 [Source tables and document information](docs/V3.1.4_SOURCE_VIEW.md).
+
+## V4 local document agent
+
+[Evidence-grounded analysis, local model tools and testing](docs/V4_AGENT.md).

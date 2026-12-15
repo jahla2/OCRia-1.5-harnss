@@ -1,0 +1,116 @@
+"""Evidence tests are dependency-free; graph tests use a fake local provider."""
+import copy
+import unittest
+from backend.app.agent_core import Evidence, money
+
+
+def fixture():
+    def item(text,x,y,w=50):
+        return {"text":text,"x":x,"y":y,"width":w,"height":9}
+    n={"pages":[{"page":1,"width":600,"height":800,
+        "text":"STATEMENT\nSupplier: Alpha Ltd\nBALANCE DUE NZD 304.35",
+        "text_items":[item("STATEMENT",10,20),item("Supplier: Alpha Ltd",300,40,100),
+            item("BALANCE DUE NZD 304.35",350,250,150)],
+        "blocks":[{"kind":"heading","text":"STATEMENT","bbox":[10,20,60,29]}]}]}
+    def cell(text):
+        return {"text":text,"bbox":[10,100,40,110],"colspan":1,"rowspan":1}
+    t={"tables":[{"id":"p1:b1","page":1,"kind":"native_table","header":[cell(x) for x in ("Invoice Amount","Payments","Balance NZD")],
+        "rows":[[cell(x) for x in row] for row in (("118.40","0.00","118.40"),("94.75","20.00","74.75"),("151.20","40.00","111.20"))],"issues":[]}]}
+    m={"document_type":"statement","fields":{"supplier":[{"value":"Alpha Ltd","page":1,"source":{"text_item_index":1},"rule":"explicit_party_label"}]}}
+    return n,t,m
+
+class EvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.n,self.t,self.m=fixture()
+        self.e=Evidence(self.n,self.t,self.m)
+
+    def test_original_values_and_no_mutation(self):
+        before=copy.deepcopy((self.n,self.t,self.m))
+        table=self.e.call("inspect_table",{"table_id":"p1:b1"})
+        self.assertEqual(table["rows"][1][1]["text"],"20.00")
+        self.assertEqual((self.n,self.t,self.m),before)
+        self.assertEqual(table["header"][2]["text"],"Balance NZD")
+
+    def test_grounding_exact_quote(self):
+        eid=self.e.call("find_text",{"query":"Alpha Ltd"})[0]["id"]
+        result=self.e.call("select_evidence",{"field":"supplier","id":eid,"quote":"Alpha Ltd"})
+        self.assertEqual(result["source_value"],"Alpha Ltd")
+        self.assertEqual(result["status"],"model_selected_unverified")
+        with self.assertRaises(ValueError):
+            self.e.call("select_evidence",{"field":"supplier","id":eid,"quote":"Beta Ltd"})
+
+    def test_invalid_tool_and_unexposed_evidence(self):
+        for tool,args in [("delete_document",{}),("read_evidence",{"id":"p1:text:1"}),
+            ("find_text",{"query":"Alpha","page":999}),("select_evidence",{"field":"amount","id":"invented"})]:
+            with self.assertRaises(ValueError):
+                self.e.call(tool,args)
+
+    def test_advisory_outstanding_balance(self):
+        checks=self.e.call("validate_financials",{})
+        self.assertEqual(checks[0]["passed"],3)
+        self.assertEqual(checks[0]["calculated_sum"],"304.35")
+        self.assertEqual(checks[0]["subtype"],"outstanding_invoice_candidate")
+        self.assertTrue(checks[0]["advisory_only"])
+
+    def test_conflicting_total_and_merged_cell(self):
+        self.n["pages"][0]["text_items"].append({"text":"TOTAL DUE NZD 999.00"})
+        e=Evidence(self.n,self.t,self.m)
+        self.assertEqual(e.financial()[0]["subtype"],"undetermined")
+        self.t["tables"][0]["rows"][0][0]["colspan"]=2
+        self.assertEqual(Evidence(self.n,self.t,self.m).financial(),[])
+
+    def test_region_and_native_order(self):
+        self.assertEqual(self.e.call("inspect_layout",{"page":1})["blocks"][0]["text"],"STATEMENT")
+        found=self.e.call("get_region",{"page":1,"bbox":[290,30,420,60]})
+        self.assertTrue(any(i["text"]=="Supplier: Alpha Ltd" for i in found))
+        self.assertNotIn("p1:text:0",[i["id"] for i in found])
+
+    def test_missing_schema_fields_and_money(self):
+        o=self.e.overview()
+        self.assertIn("customer",o["fields_without_unique_candidate"])
+        self.assertNotIn("supplier",o["fields_without_unique_candidate"])
+        self.assertIsNone(money("1,2.00"))
+        self.assertEqual(str(money("1,234.50")),"1234.50")
+
+
+class GraphTests(unittest.TestCase):
+    def test_model_tool_loop(self):
+        from backend.app.agent_graph import run
+        replies=iter([
+            {"message":{"tool_calls":[{"function":{"name":"find_text","arguments":{"query":"Alpha Ltd"}}}]}},
+            {"message":{"tool_calls":[{"function":{"name":"select_evidence","arguments":{"field":"supplier","id":"p1:text:1","quote":"Alpha Ltd"}}}]}},
+            {"message":{"content":"ignored narrative"}}])
+        calls=[]
+        def provider(model,messages,timeout):
+            calls.append(copy.deepcopy(messages))
+            return next(replies)
+        a=run(*fixture(),prompt="Identify the supplier",mode="agent",provider=provider)
+        self.assertEqual(a["selected"][0]["source_value"],"Alpha Ltd")
+        self.assertEqual(a["model_tool_calls"],2)
+        self.assertEqual(a["model_status"],"grounded_selection")
+        self.assertEqual(len(calls),3)
+        self.assertEqual(calls[1][-1]["role"],"tool")
+
+    def test_unavailable_model_fallback_and_fast_path(self):
+        from backend.app.agent_graph import run
+        def offline(*args):
+            raise OSError("unavailable")
+        a=run(*fixture(),prompt="Identify supplier",mode="agent",provider=offline)
+        self.assertEqual(a["model_status"],"unavailable")
+        self.assertEqual(a["overview"]["document_type"],"statement")
+        b=run(*fixture(),prompt="Find text: Alpha Ltd",mode="fast",provider=offline)
+        self.assertEqual(b["model_status"],"skipped")
+        self.assertEqual(b["model_rounds"],0)
+        self.assertTrue(b["trace"][-1]["observation"])
+
+    def test_tool_budget_and_unsupported_selection(self):
+        from backend.app.agent_graph import run
+        def provider(*args):
+            return {"message":{"tool_calls":[{"function":{"name":"select_evidence","arguments":{"field":"amount","id":"invented"}}}]*20}}
+        a=run(*fixture(),prompt="Extract amount",mode="agent",provider=provider)
+        self.assertLessEqual(a["model_tool_calls"],6)
+        self.assertEqual(a["selected"],[])
+        self.assertTrue(any(t["status"]=="rejected" for t in a["trace"]))
+
+if __name__=="__main__":
+    unittest.main()

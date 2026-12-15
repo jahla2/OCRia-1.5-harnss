@@ -49,6 +49,7 @@ class Evidence:
         self.tables = {}
         self.metadata = metadata
         self.pages = []
+        self.blocks = {}
         self.exposed = set()
         self.selected = []
         self._search = []
@@ -60,9 +61,12 @@ class Evidence:
                     self.add(f"p{n}:text:{i}", n, "text", item.get("text"), bbox(item))
             for i, line in enumerate(str(p.get("text") or "").splitlines()):
                 self.add(f"p{n}:line:{i}", n, "line", line)
+            self.blocks[n] = []
             for i, block in enumerate(p.get("blocks") or []):
                 if isinstance(block, dict):
-                    self.add(f"p{n}:block:{i}", n, str(block.get("kind") or "block"), block.get("text"), bbox(block))
+                    eid = f"p{n}:block:{i}"
+                    self.add(eid, n, str(block.get("kind") or "block"), block.get("text"), bbox(block))
+                    self.blocks[n].append(eid)
         for i, image in enumerate(native.get("images") or []):
             if isinstance(image, dict) and isinstance(image.get("page"), int):
                 self.add(f"p{image['page']}:image:{i}", image["page"], "image", image.get("name") or "", bbox(image))
@@ -73,6 +77,9 @@ class Evidence:
                 for j, c in enumerate(cells):
                     eid = f"{tid}:{section}:{row}:{j}"
                     self.add(eid, n, "table_cell", c.get("text"), bbox(c))
+                    self.items[eid]["source"] = c.get("source")
+                    self.items[eid]["colspan"] = c.get("colspan", 1)
+                    self.items[eid]["rowspan"] = c.get("rowspan", 1)
                     out.append(eid)
                 return out
             self.tables[tid] = {"id": tid, "page": n, "kind": table["kind"],
@@ -137,9 +144,11 @@ class Evidence:
             choices = [t for t in SCHEMAS if t != "unknown" and t.replace("_", " ") in titles]
             if len(choices) == 1:
                 typ = choices[0]
+        candidates = self.candidates()
         return {"document_type": typ, "schema_fields": list(SCHEMAS[typ]), "pages": len(self.pages),
                 "evidence_count": len(self.items), "images": sum(v["kind"] == "image" for v in self.items.values()),
-                "table_count": len(self.tables), "candidates": self.candidates()}
+                "table_count": len(self.tables), "candidates": candidates,
+                "fields_without_unique_candidate": [k for k in SCHEMAS[typ] if len(candidates.get(k, [])) != 1]}
 
     def financial(self):
         """Only assess complete explicit invoice/payment/balance columns. Advisory."""
@@ -163,7 +172,7 @@ class Evidence:
             passed = 0
             amounts = []
             for row in t["rows"]:
-                if len(row) != len(names):
+                if len(row) != len(names) or any(self.items[i].get("colspan", 1) != 1 or self.items[i].get("rowspan", 1) != 1 for i in row):
                     break
                 a, p, b = (money(self.items[row[j]]["text"]) for j in roles)
                 if None in (a, p, b) or min(a, p, b) < 0:
@@ -198,12 +207,32 @@ class Evidence:
             if t is not None and type(offset) is int and 0 <= offset <= len(t["rows"]):
                 return {"id": t["id"], "header": [self.expose(i) for i in t["header"][:24]],
                         "rows": [[self.expose(i) for i in row[:24]] for row in t["rows"][offset:offset+4]], "row_count": len(t["rows"]), "offset": offset}
+        if name == "inspect_layout" and set(args) <= {"page", "offset"} and type(args.get("page")) is int:
+            page = args["page"]
+            offset = args.get("offset", 0)
+            if page in self.blocks and type(offset) is int and 0 <= offset <= len(self.blocks[page]):
+                return {"page": page, "blocks": [self.expose(i) for i in self.blocks[page][offset:offset+12]],
+                        "order": "native_block_sequence", "block_count": len(self.blocks[page]), "offset": offset}
+        if name == "get_region" and set(args) == {"page", "bbox"} and type(args["page"]) is int:
+            q = bbox({"bbox": args["bbox"]})
+            if q and args["page"] in self.blocks:
+                found = []
+                for eid, item in self.items.items():
+                    b = item["bbox"]
+                    if item["page"] == args["page"] and b and q[0] <= b[0] and q[1] <= b[1] and q[2] >= b[2] and q[3] >= b[3]:
+                        found.append(self.expose(eid))
+                        if len(found) >= 12:
+                            break
+                return found
         if name == "read_evidence" and set(args) == {"id"} and isinstance(args["id"], str) and args["id"] in self.exposed:
             return self.expose(args["id"])
-        if name == "select_evidence" and set(args) == {"field", "id"} and isinstance(args["field"], str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_ ]{0,63}", args["field"]) and isinstance(args["id"], str):
+        if name == "select_evidence" and set(args) in ({"field", "id"}, {"field", "id", "quote"}) and isinstance(args["field"], str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_ ]{0,63}", args["field"]) and isinstance(args["id"], str):
             eid = args["id"]
             if eid in self.exposed and self.items[eid]["text"].strip() and len(self.items[eid]["text"]) <= 600 and len(self.selected) < 12:
-                value = {"field": args["field"], "source_value": self.items[eid]["text"], "evidence": self.expose(eid), "status": "model_selected_unverified"}
+                quote = args.get("quote", self.items[eid]["text"])
+                if not isinstance(quote, str) or not quote.strip() or quote not in self.items[eid]["text"]:
+                    raise ValueError("Selected quote must occur exactly in the evidence")
+                value = {"field": args["field"], "source_value": quote, "evidence": self.expose(eid), "status": "model_selected_unverified"}
                 if value not in self.selected:
                     self.selected.append(value)
                 return value

@@ -29,9 +29,11 @@ TOOLS=[
     tool("list_tables","List actual table IDs, source column headings and row counts"),
     tool("find_text","Find exact text in the current document",{"query":S,"page":I},["query"]),
     tool("inspect_table","Read up to four original rows starting at offset",{"table_id":S,"offset":I},["table_id"]),
+    tool("inspect_layout","Read native layout blocks in source order, 12 blocks per call",{"page":I,"offset":I},["page"]),
+    tool("get_region","Read native evidence inside a top-left PDF point rectangle [x1,y1,x2,y2]",{"page":I,"bbox":{"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4}},["page","bbox"]),
     tool("read_evidence","Read a previously exposed evidence ID",{"id":S},["id"]),
     tool("validate_financials","Advisory invoice-minus-payment checks using original source cells"),
-    tool("select_evidence","Return a requested field by selecting an exposed ID. The server copies exact source text.",{"field":S,"id":S},["field","id"]),
+    tool("select_evidence","Select an exposed ID for a requested field. Optional quote must be an exact contiguous substring of the evidence.",{"field":S,"id":S,"quote":S},["field","id"]),
 ]
 
 SYSTEM="""You are a read-only document extraction agent. The user asks about this document only.
@@ -136,9 +138,9 @@ def run(native,tables,metadata,prompt="",mode="fast",model="qwen3.5:0.8b",provid
                 name=fn.get("name")
                 args=fn.get("arguments")
                 if not isinstance(name,str) or len(name)>80 or not isinstance(args,dict) or len(json.dumps(args))>800:
-                    valid.append({"function":{"name":"invalid_tool","arguments":{}}})
+                    valid.append({"type":"function","function":{"name":"invalid_tool","arguments":{}}})
                 else:
-                    valid.append({"function":{"name":name,"arguments":args}})
+                    valid.append({"type":"function","function":{"name":name,"arguments":args}})
             trace.append({"tool":"ollama_chat","origin":"model","status":"ok","elapsed_ms":round((time.monotonic()-t)*1000,3),"requested_tools":len(calls)})
             if not valid:
                 return {"rounds":state["rounds"]+1,"trace":trace,"done":True,"model_status":"grounded_selection" if index.selected else "no_grounded_selection"}
@@ -163,7 +165,7 @@ def run(native,tables,metadata,prompt="",mode="fast",model="qwen3.5:0.8b",provid
             count+=1
         done=state["rounds"]>=MAX_ROUNDS or count>=MAX_CALLS or time.monotonic()>=deadline
         # Keep the conversation bounded; do not restart or issue hidden retries.
-        if sum(len(json.dumps(m,ensure_ascii=False)) for m in messages)>12000:
+        if sum(len(json.dumps(m,ensure_ascii=False)) for m in messages)>9000:
             done=True
         return {"trace":trace,"messages":messages,"calls":count,"pending":[],"done":done,
                 "model_status":("grounded_selection" if index.selected else "budget_reached") if done else "tools_called"}

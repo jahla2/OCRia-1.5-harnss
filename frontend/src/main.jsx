@@ -6,6 +6,7 @@ import PdfViewer from "./PdfViewer.jsx";
 import DocumentContent,{contentEvidence} from "./DocumentContent.jsx";
 import MetadataReview from "./MetadataReview.jsx";
 import SourceTables,{sourceEvidence} from "./SourceTables.jsx";
+import AgentAnalysis from "./AgentAnalysis.jsx";
 import {ROLES,ACTIVE,RESULT_STATES,text,label,elapsed,rowsFrom,filterRows,financialSummary} from "./model.mjs";
 import "./styles.css";
 
@@ -122,6 +123,7 @@ function App(){
   useEffect(()=>{if(!did&&visibleDocs.length)setDid(visibleDocs[0].id)},[did,docs.data,removedDocs]);
   useEffect(()=>{setPage(1);setSelected(null);setTab("document");setShowFinancial(false)},[did]);
   function chooseSession(id){setSid(id);setDid("");setSelected(null);setPage(1);setFiles([]);setError("");setNotice("");}
+  function selectAgentEvidence(e){const row={page:e.page,key:"agent:"+e.id,fields:{source:{text:e.text,bbox:e.bbox,source:{evidence_id:e.id},evidence_status:"native_document_content"}}};selectField(row,"source")}
   function selectField(row,role){if(!row.fields?.[role])return;setPage(row.page);setSelected({key:row.key+":"+role,row,role,field:row.fields[role]});}
   async function action(fn){
     setBusy(true);setError("");setNotice("");
@@ -211,14 +213,15 @@ function App(){
         {doc&&ACTIVE.has(jobStatus)&&<div className="notice"><span className="spinner"/> {label(jobStatus)} · {label(job.data?.stage)}. If the job stays queued, start the worker in a separate terminal.</div>}
         {canonical&&<><div className="metric-grid result-metrics"><Metric name="Document type" value={label(canonical.classification?.type)} detail={"Financial review: "+label(canonical.status)}/><Metric name="Source table rows" value={sourceData.data?.row_count??"—"} detail={rows.length+" interpreted financial rows"}/><Metric name="Balance checks" value={financial.count?financial.passed+"/"+(financial.passed+financial.mismatches+financial.unverifiable):"—"} detail={financial.mismatches+" mismatches · "+financial.status}/><Metric name="Intelligence" value={elapsed(result.data.metrics?.agent_seconds)} detail={"OCR "+elapsed(result.data.metrics?.ocr_seconds)+" · AI "+text(result.data.metrics?.ai_status)}/></div></>}
         {doc&&<div className="review-grid">
-          <PdfViewer key={doc.id} documentId={doc.id} pages={geometry.data?.pages||[]} rows={rows} documentEvidence={tab==="document"?wholeEvidence:tab==="transactions"&&!showFinancial?sourceBoxes:null} page={page} setPage={setPage} selected={selected} onSelect={selectField}/>
+          <PdfViewer key={doc.id} documentId={doc.id} pages={geometry.data?.pages||[]} rows={rows} documentEvidence={tab==="agent"?(selected?.field?.bbox?[selected]:[]):tab==="document"?wholeEvidence:tab==="transactions"&&!showFinancial?sourceBoxes:null} page={page} setPage={setPage} selected={selected} onSelect={selectField}/>
           <section className="panel results-panel">
             <div className="panel-head"><div><h2>Extraction results</h2><small>Whole document, financial transactions and source evidence</small></div>{canonical&&<Badge value={canonical.status}/>}</div>
-            <div className="tabs" role="tablist" aria-label="Result views">{[["document","Document"],["metadata","Document info"],["transactions","Transactions"],["quality","Quality"],["json","JSON"],["activity","Activity"],["approval","Approval"]].map(([k,v])=><button key={k} role="tab" aria-selected={tab===k} className={tab===k?"active":""} onClick={()=>{setSelected(null);setTab(k)}}>{v}</button>)}</div>
+            <div className="tabs" role="tablist" aria-label="Result views">{[["document","Document"],["metadata","Document info"],["transactions","Transactions"],["agent","Agent analysis"],["quality","Quality"],["json","JSON"],["activity","Activity"],["approval","Approval"]].map(([k,v])=><button key={k} role="tab" aria-selected={tab===k} className={tab===k?"active":""} onClick={()=>{setSelected(null);setTab(k)}}>{v}</button>)}</div>
             {tab==="activity"?<Activity events={events.data} error={events.error}/>:!canonical?<><ErrorLine error={result.error}/><Empty title={ACTIVE.has(jobStatus)?"Processing document":"Results not available"} detail="The extracted data will appear after the worker saves its result."/></>:
               tab==="document"?<DocumentContent key={jid} content={pageContent.data} jobId={jid} error={pageContent.error} loading={pageContent.loading} onSelect={selectField} onPage={setPage} pageCount={geometry.data?.pages?.length||result.data?.metrics?.parsed_pages||1}/>:
               tab==="metadata"?<MetadataReview key={jid} jobId={jid} jobStatus={jobStatus} onSaved={()=>docs.refresh()}/>:
               tab==="transactions"?(showFinancial?<><div className="tab-content" style={{maxHeight:"none"}}><div className="button-row"><button className="small-button" onClick={()=>{setSelected(null);setShowFinancial(false)}}>Source tables</button><button className="small-button content-active">Financial interpretation</button></div><p className="notice">Derived financial view, not the original table. May be incomplete or use an unsuitable validation strategy.</p></div><Transactions rows={rows} selected={selected} onSelect={selectField} page={page}/></>:<SourceTables resource={sourceData} selected={selected} onSelect={selectField} page={page} showFinancial={showFinancial} setShowFinancial={v=>{setSelected(null);setShowFinancial(v)}}/>):
+              tab==="agent"?<AgentAnalysis key={jid} jobId={jid} onSelect={selectAgentEvidence}/>:
               tab==="quality"?<Quality canonical={canonical}/>:
               tab==="json"?<JsonView key={jid} jobId={jid} canonical={canonical}/>:
               <Approval key={jid} result={result.data} job={job.data} onDecision={decide} busy={busy}/>}
@@ -227,7 +230,7 @@ function App(){
         </div>}
         </>}
       </div>
-      <footer className="main-footer">OCRia Studio v3.1.4 · Data stays on this machine · Financial consolidation and external reconciliation are not yet implemented.</footer>
+      <footer className="main-footer">OCRia Studio v4.1 · Data stays on this machine · Financial consolidation and external reconciliation are not yet implemented.</footer>
     </main>
   </div>
 }
