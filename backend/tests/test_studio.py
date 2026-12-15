@@ -75,6 +75,31 @@ class WorkflowTests(unittest.TestCase):
         bad=self.client.post(f"/api/sessions/{self.sid}/documents",files={"file":("bad.pdf",b"not pdf","application/pdf")})
         self.assertEqual(bad.status_code,415)
 
+    def test_verify_page_completeness(self):
+        from backend.app.processing import verify_native,expected_pages
+        from pypdf import PdfWriter
+        file=self.root/"two-pages.pdf"
+        writer=PdfWriter()
+        writer.add_blank_page(width=595,height=842)
+        writer.add_blank_page(width=595,height=842)
+        with file.open("wb") as stream:
+            writer.write(stream)
+        self.assertEqual(expected_pages(file,10),2)
+        native={"pages":[{"page":1,"text_items":[]}]}
+        with self.assertRaises(ValueError):
+            verify_native(native,10,2)
+        native["pages"].append({"page":2,"text_items":[]})
+        verify_native(native,10,2)
+
+    def test_exclusive_worker_lock(self):
+        from backend.app.locking import exclusive_worker
+        with exclusive_worker(self.root/"worker.lock"):
+            with self.assertRaises(RuntimeError):
+                with exclusive_worker(self.root/"worker.lock"):
+                    pass
+        with exclusive_worker(self.root/"worker.lock"):
+            pass
+
     def test_hard_approval_blocker(self):
         from backend.app.policy import approval_blockers
         self.assertIn("unsupported_statement",approval_blockers({"classification":{"type":"invoice"}}))

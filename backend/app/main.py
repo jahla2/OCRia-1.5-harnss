@@ -42,6 +42,14 @@ def create_app(root=None):
     @app.middleware("http")
     async def local_browser_guard(request:Request,call_next):
         # No cross-origin writes, even from a public web page targeting localhost.
+        if request.url.path.endswith("/documents") and request.method=="POST":
+            declared=request.headers.get("content-length")
+            if declared is not None:
+                try:
+                    if int(declared)>MAX_UPLOAD+1024*1024:
+                        return JSONResponse(status_code=413,content={"detail":"Request exceeds upload limit"})
+                except ValueError:
+                    return JSONResponse(status_code=400,content={"detail":"Invalid content length"})
         origin=request.headers.get("origin")
         host=request.headers.get("host")
         if origin and origin not in ("http://"+str(host),"https://"+str(host)):

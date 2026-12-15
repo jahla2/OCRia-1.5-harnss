@@ -5,18 +5,18 @@ import time
 from pathlib import Path
 from .db import ROOT,Store
 from .processing import Processing
+from .locking import exclusive_worker
 from .workflows import SqliteSaver,compile_graph,run_claimed
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root",type=Path,default=Path(os.environ.get("OCRIA_STORAGE",str(ROOT/"storage"))))
     parser.add_argument("--once",action="store_true")
-    parser.add_argument("--recover-stopped-worker",action="store_true",help="Only when every other worker has stopped")
+    parser.add_argument("--recover-stopped-worker",action="store_true",help="Compatibility flag; recovery is automatic under the exclusive worker lock")
     args=parser.parse_args()
     store=Store(args.root)
-    if args.recover_stopped_worker:
+    with exclusive_worker(store.root/"worker.lock"), SqliteSaver.from_conn_string(str(store.checkpoints)) as saver:
         print("Recovered jobs:",store.recover_stopped_worker(),flush=True)
-    with SqliteSaver.from_conn_string(str(store.checkpoints)) as saver:
         graph=compile_graph(store,Processing(store),saver)
         print("OCRia local worker ready",flush=True)
         try:
@@ -30,7 +30,7 @@ def main():
                 if args.once:
                     return
         except KeyboardInterrupt:
-            print("Worker stopped. If interrupted while running, recover after all workers stop.",flush=True)
+            print("Worker stopped. Stranded jobs will be recovered on next worker startup.",flush=True)
 
 if __name__=="__main__":
     main()

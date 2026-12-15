@@ -21,7 +21,7 @@ Terminal 1 (loopback only; do not expose to LAN/public internet):
 Terminal 2 (same repo, same virtual environment):
     python -m backend.app.worker
 
-Visit http://127.0.0.1:8000/docs . Register a session, upload a PDF, queue a job, inspect job status and results. The worker pauses at awaiting_review. All documents require explicit review even when financial checks pass.
+Visit http://127.0.0.1:8000/docs (default Swagger UI assets may require network; the local REST API and /openapi.json do not). Register a session, upload a PDF, queue a job, inspect job status and results. The worker pauses at awaiting_review. All documents require explicit review even when financial checks pass.
 
 PowerShell 5.1 example:
     $api = "http://127.0.0.1:8000"
@@ -45,12 +45,10 @@ Use Swagger to submit a decision after checking the actual PDF and all required 
 
 ## Job lifecycle and recovery
 queued -> running -> awaiting_review -> queued -> running -> approved/rejected.
-An exception becomes failed; POST /api/jobs/{id}/retry retries using the same checkpoint. Uploading the identical PDF into the same session returns the same document. Enqueue is idempotent per document; changing mode requires a new document/session in this foundation. After an abrupt worker kill, stop ALL workers, then run:
-    python -m backend.app.worker --recover-stopped-worker
-This explicitly requeues stranded running jobs. Do not use recovery while another worker is active. The first local MVP uses a single worker and no automatic running-job lease, cancellation, or SSE (events are polling endpoints). Failed graph steps resume from checkpoints where possible; immutable result insertion and source/native SHA-256 checks guard replay. A crash before the OCR completion marker may repeat OCR.
+An exception becomes failed; POST /api/jobs/{id}/retry retries using the same checkpoint. Uploading the identical PDF into the same session returns the same document. Enqueue is idempotent per document; changing mode requires a new document/session in this foundation. An exclusive OS-held worker lock prevents concurrent worker processes for the same storage directory. On worker restart, after acquiring that lock, stranded running jobs are automatically requeued. The first local MVP uses a single worker, no cancellation, and polling event endpoints rather than SSE. Failed graph steps resume from checkpoints where possible; immutable result insertion and source/native SHA-256 checks guard replay. A crash before the OCR completion marker may repeat OCR.
 
 ## Scope and next stages
-This is M1 foundation only. No Angular UI, field editing, consolidation, ERP imports, reconciliation, production authentication, multi-tenant authorization, or automatic ERP posting yet. Session metadata is user supplied, not verified supplier identity. The original upload checks PDF signature/size; deeper validation is performed by the parser, and the page cap is treated conservatively. Verify full-page completeness and encrypted/corrupt files on real fixtures before production. Local storage is not encrypted by this code. Actor names are local attestations, not authenticated identities. Do not expose the API beyond loopback. Original file and SQLite paths must be trusted local storage; use backup/retention policy before production.
+This is M1 foundation only. No Angular UI, field editing, consolidation, ERP imports, reconciliation, production authentication, multi-tenant authorization, or automatic ERP posting yet. Session metadata is user supplied, not verified supplier identity. The upload checks PDF signature/size; the worker uses pypdf to reject encrypted PDFs and independently count source pages, then requires the OCR page sequence/count to match. Verify malformed inputs, resource limits and real encrypted/corrupt fixtures before production. Local storage is not encrypted by this code. Actor names are local attestations, not authenticated identities. Do not expose the API beyond loopback. Original file and SQLite paths must be trusted local storage; use backup/retention policy before production.
 
 M2: canonical transaction contract, field revisions and review UI. M3: consolidation of approved snapshots, duplicate decisions and ERP CSV mapping. M4: deterministic exact/tolerance reconciliation with explicit exception decisions. Keep those domains independent from LangGraph and store versioned outputs in SQLite. A session-level graph can then orchestrate approved documents and ERP inputs. No financial values or match decisions are delegated to a generative model.
 

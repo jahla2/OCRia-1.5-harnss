@@ -242,5 +242,9 @@ class Store:
     def events(self,jid,after=0):
         self.job(jid)
         with self.connection() as c:
-            return [{**dict(r),"detail":json.loads(r["detail_json"])} for r in c.execute(
-                "SELECT id,job_id,event,detail_json,created_at FROM events WHERE job_id=? AND id>? ORDER BY id LIMIT 1000",(jid,after))]
+            result=[]
+            for row in c.execute("SELECT id,job_id,event,detail_json,created_at FROM events WHERE job_id=? AND id>? ORDER BY id LIMIT 1000",(jid,after)):
+                item=dict(row)
+                item["detail"]=json.loads(item.pop("detail_json"))
+                result.append(item)
+            return result

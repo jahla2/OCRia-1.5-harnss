@@ -1,7 +1,9 @@
 """Reusable local OCR and analysis services. CLI harness remains compatible."""
 import hashlib
 import json
+import uuid
 from pathlib import Path
+from pypdf import PdfReader
 from harness import ROOT, FEATURES, base_args, invoke, read_json, write_json, file_hash
 from document_agent import analyze,DEFAULTS
 from .db import dump
@@ -18,15 +20,28 @@ def configuration(store,session_id,mode="rules"):
     return cfg
 
 
-def verify_native(native,limit):
+def expected_pages(source,limit):
+    with source.open("rb") as stream:
+        reader=PdfReader(stream,strict=False)
+        if reader.is_encrypted:
+            raise ValueError("Encrypted PDFs are unsupported")
+        count=len(reader.pages)
+    if not 1<=count<=limit:
+        raise ValueError("PDF page count outside permitted limits")
+    return count
+
+
+def verify_native(native,limit,expected=None):
     pages=native.get("pages")
     if not isinstance(pages,list) or not pages or native.get("page_errors"):
         raise ValueError("Empty or partial OCR output")
     numbers=[p.get("page") for p in pages]
     if numbers!=list(range(1,len(pages)+1)):
         raise ValueError("Page sequence incomplete")
-    if len(pages)>=limit:
+    if len(pages)>limit or (expected is None and len(pages)>=limit):
         raise ValueError("Page limit reached; completeness is not established")
+    if expected is not None and len(pages)!=expected:
+        raise ValueError("OCR page count does not match source PDF")
     if any(not isinstance(p.get("text_items"),list) for p in pages):
         raise ValueError("Missing native page text items")
 
@@ -34,14 +49,16 @@ def verify_native(native,limit):
 def parse_document(source,cfg,out):
     """Execute the same documented CLI flags as the tested fast harness."""
     native=out/"native.json"
-    pending=out/"native.pending.json"
-    pending.unlink(missing_ok=True)
+    pending=out/f"native.{uuid.uuid4().hex}.pending.json"
     args=base_args(source,cfg,None)+["--format","json","-o",pending]
     args += [flag for key,flag in FEATURES.items() if cfg.get(key)]
-    elapsed=invoke(args,cfg,out/"parse.log")
-    verify_native(read_json(pending),cfg["max_pages"])
-    pending.replace(native)
-    return elapsed
+    try:
+        elapsed=invoke(args,cfg,out/"parse.log")
+        verify_native(read_json(pending),cfg["max_pages"],expected_pages(source,cfg["max_pages"]))
+        pending.replace(native)
+        return elapsed
+    finally:
+        pending.unlink(missing_ok=True)
 
 
 class Processing:
@@ -57,16 +74,17 @@ class Processing:
         out=self.store.artifacts(jid)
         if file_hash(source)!=doc["sha256"]:
             raise ValueError("Original file hash changed")
+        expected=expected_pages(source,cfg["max_pages"])
         marker=out/"ocr_ready.json"
         if marker.is_file():
             meta=read_json(marker)
             if meta["source_sha256"]!=doc["sha256"] or file_hash(out/"native.json")!=meta["native_sha256"]:
                 raise ValueError("OCR artifact identity changed")
-            verify_native(read_json(out/"native.json"),cfg["max_pages"])
+            verify_native(read_json(out/"native.json"),cfg["max_pages"],expected)
             return meta
         elapsed=self.parser(source,cfg,out)
-        verify_native(read_json(out/"native.json"),cfg["max_pages"])
-        meta={"source_sha256":doc["sha256"],"native_sha256":file_hash(out/"native.json"),"ocr_seconds":elapsed}
+        verify_native(read_json(out/"native.json"),cfg["max_pages"],expected)
+        meta={"source_sha256":doc["sha256"],"native_sha256":file_hash(out/"native.json"),"ocr_seconds":elapsed,"expected_pages":expected}
         write_json(marker,meta)
         return meta
 
