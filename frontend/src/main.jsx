@@ -99,7 +99,10 @@ function App(){
   const jid=doc?.job_id;
   const job=useResource(jid?"/api/jobs/"+jid:null,1000);
   const ready=RESULT_STATES.has(job.data?.status)||job.data?.stage==="resume_review";
-  const result=useResource(jid&&ready?"/api/jobs/"+jid+"/results":null,ready?4000:0);
+  // Results are immutable. Reload when job state changes rather than repeatedly
+  // fetching a large canonical payload and resetting the reviewer’s table.
+  const result=useResource(jid&&ready?"/api/jobs/"+jid+"/results":null);
+  useEffect(()=>{if(jid&&ready)result.refresh()},[jid,job.data?.status,ready,result.refresh]);
   const geometry=useResource(jid&&result.data?"/api/jobs/"+jid+"/pages":null);
   const events=useResource(jid?"/api/jobs/"+jid+"/events":null,tab==="activity"?1500:5000);
   const canonical=result.data?.canonical;
@@ -111,7 +114,7 @@ function App(){
   useEffect(()=>{if(!sid&&sessions.data?.length)setSid(sessions.data[0].id)},[sid,sessions.data]);
   useEffect(()=>{if(!did&&docs.data?.length)setDid(docs.data[0].id)},[did,docs.data]);
   useEffect(()=>{setPage(1);setSelected(null);setTab("transactions")},[did]);
-  function chooseSession(id){setSid(id);setDid("");setFiles([]);setError("");setNotice("");}
+  function chooseSession(id){setSid(id);setDid("");setSelected(null);setPage(1);setFiles([]);setError("");setNotice("");}
   function selectField(row,role){if(!row.fields?.[role])return;setPage(row.page);setSelected({key:row.key+":"+role,row,role,field:row.fields[role]});}
   async function action(fn){
     setBusy(true);setError("");setNotice("");
@@ -162,7 +165,7 @@ function App(){
         <section className="panel registry"><div className="panel-head"><div><h2>Document registry</h2><small>Register PDFs and run the existing CPU pipeline</small></div><span className="pill">PDF · max 100 MiB each</span></div>
           <div className="upload-row"><label className="file-picker"><Icon name="upload"/><span>{files.length?files.length+" PDF(s) selected":"Choose PDF files"}</span><input key={sid+":"+files.length} type="file" accept=".pdf,application/pdf" multiple disabled={busy} onChange={e=>setFiles(Array.from(e.target.files||[]))}/></label><label className="mode-label">Processing mode<select value={mode} disabled={busy} onChange={e=>setMode(e.target.value)}><option value="rules">Rules · fast</option><option value="hybrid">Hybrid · local Qwen</option></select></label><button className="primary" disabled={busy||!files.length} onClick={upload}><Icon name="upload"/>{busy?"Working…":"Upload & process"}</button></div>
           {files.length>0&&<small className="selected-files">{files.map(f=>f.name).join(" · ")}</small>}
-          <div className="registry-list">{(docs.data||[]).length===0?<p className="muted registry-empty">No documents registered yet.</p>:(docs.data||[]).map(d=><button key={d.id} disabled={busy} onClick={()=>setDid(d.id)} className={"document-row "+(did===d.id?"active-doc":"")}><span className="document-icon"><Icon name="file" size={22}/></span><span className="document-name"><strong>{d.name}</strong><small>{(d.size/1024/1024).toFixed(2)} MB · {d.sha256.slice(0,12)}…</small></span><Badge value={d.job_status}/><Icon name="right"/></button>)}</div>
+          <div className="registry-list">{(docs.data||[]).length===0?<p className="muted registry-empty">No documents registered yet.</p>:(docs.data||[]).map(d=><button key={d.id} disabled={busy} onClick={()=>{setSelected(null);setPage(1);setDid(d.id)}} className={"document-row "+(did===d.id?"active-doc":"")}><span className="document-icon"><Icon name="file" size={22}/></span><span className="document-name"><strong>{d.name}</strong><small>{(d.size/1024/1024).toFixed(2)} MB · {d.sha256.slice(0,12)}…</small></span><Badge value={d.job_status}/><Icon name="right"/></button>)}</div>
         </section>
         {doc&&<section className="review-header"><div><span className="eyebrow">DOCUMENT REVIEW</span><h2>{doc.name}</h2><div className="button-row"><Badge value={jobStatus}/><span className="muted">Stage: {label(job.data?.stage||"registered")}</span></div></div>
           <div className="button-row">{!jid&&<button className="primary" disabled={busy} onClick={()=>action(async()=>{await post("/api/jobs",{document_id:doc.id,mode});docs.refresh()})}>Start processing</button>}

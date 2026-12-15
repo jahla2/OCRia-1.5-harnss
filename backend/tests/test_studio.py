@@ -100,6 +100,21 @@ class WorkflowTests(unittest.TestCase):
         with exclusive_worker(self.root/"worker.lock"):
             pass
 
+    def test_page_geometry_integrity(self):
+        import json
+        service=FakeProcessing(self.store)
+        self.assertEqual(self.run_worker(service)["status"],"awaiting_review")
+        native=self.store.artifacts(self.jid)/"native.json"
+        native.write_text(json.dumps({"pages":[{"page":1,"width":595,"height":842,"text_items":[]}]}),encoding="utf-8")
+        url=f"/api/jobs/{self.jid}/pages"
+        self.assertEqual(self.client.get(url).status_code,409)
+        # Synthetic setup only: align fixture metadata with the actual file hash.
+        with self.store.connection() as c:
+            c.execute("UPDATE results SET native_sha256=? WHERE job_id=?",(hashlib.sha256(native.read_bytes()).hexdigest(),self.jid))
+        response=self.client.get(url)
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.json(),{"coordinate_space":"top-left PDF points","pages":[{"page":1,"width":595,"height":842}]})
+
     def test_hard_approval_blocker(self):
         from backend.app.policy import approval_blockers
         self.assertIn("unsupported_statement",approval_blockers({"classification":{"type":"invoice"}}))

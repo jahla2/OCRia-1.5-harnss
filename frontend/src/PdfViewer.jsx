@@ -8,7 +8,17 @@ GlobalWorkerOptions.workerSrc=workerUrl;
 export default function PdfViewer({documentId,pages,rows,selected,page,setPage,onSelect}){
   const [doc,setDoc]=useState(null),[error,setError]=useState(""),[renderError,setRenderError]=useState("");
   const [scale,setScale]=useState(1),[size,setSize]=useState(null),[allBoxes,setAllBoxes]=useState(true);
-  const host=useRef(null),surface=useRef(null);
+  const [available,setAvailable]=useState(460);
+  const host=useRef(null),surface=useRef(null),scroll=useRef(null);
+  useEffect(()=>{
+    if(!scroll.current)return;
+    const element=scroll.current;
+    const update=()=>setAvailable(Math.max(160,element.clientWidth-30));
+    update();
+    const observer=new ResizeObserver(update);
+    observer.observe(element);
+    return()=>observer.disconnect();
+  },[]);
   useEffect(()=>{
     let live=true;setDoc(null);setError("");setSize(null);
     if(!documentId)return;
@@ -31,7 +41,7 @@ export default function PdfViewer({documentId,pages,rows,selected,page,setPage,o
         const pdfPage=await doc.getPage(page);
         if(!live)return;
         const original=pdfPage.getViewport({scale:1});
-        const viewport=pdfPage.getViewport({scale});
+        const viewport=pdfPage.getViewport({scale:Math.min(2.5,available/original.width)*scale});
         const device=Math.min(window.devicePixelRatio||1,2);
         // Cap individual canvas allocation on unusually large document pages.
         const pixelRatio=Math.min(device,Math.sqrt(16000000/(viewport.width*viewport.height)));
@@ -49,11 +59,11 @@ export default function PdfViewer({documentId,pages,rows,selected,page,setPage,o
       }
     })();
     return()=>{live=false;task?.cancel();};
-  },[doc,page,scale]);
+  },[doc,page,scale,available]);
   const native=pages?.find(p=>p.page===page);
   const canDraw=size?.page===page&&compatibleGeometry(native,size.original)&&size.rotation===0;
   const evidence=canDraw?evidenceOnPage(rows,page):[];
-  const visible=evidence.filter(e=>allBoxes||e.key===selected?.key);
+  const visible=evidence.filter(e=>allBoxes||e.key===selected?.key).sort((a,b)=>Number(a.key===selected?.key)-Number(b.key===selected?.key));
   useEffect(()=>{
     if(!selected||selected.row.page!==page||!size||!canDraw)return;
     const el=surface.current?.querySelector("[data-selected='true']");
@@ -68,10 +78,10 @@ export default function PdfViewer({documentId,pages,rows,selected,page,setPage,o
       <button className="icon-button" disabled={!doc||page>=doc.numPages} onClick={()=>setPage(p=>p+1)} aria-label="Next page"><Icon name="right"/></button>
       <span className="grow"/>
       <button className="small-button" disabled={scale<=.5} onClick={()=>setScale(v=>Math.max(.5,v-.25))}>−</button>
-      <span className="tabular">{Math.round(scale*100)}%</span>
+      <button className="small-button" title="Fit page width" onClick={()=>setScale(1)}>{scale===1?"Fit":Math.round(scale*100)+"%"}</button>
       <button className="small-button" disabled={scale>=2} onClick={()=>setScale(v=>Math.min(2,v+.25))}>+</button>
     </div>
-    <div className="pdf-scroll">
+    <div ref={scroll} className="pdf-scroll">
       {error||renderError?<div className="empty"><Icon name="warning" size={24}/><p>{error||renderError}</p><a href={"/api/documents/"+documentId+"/file"} target="_blank" rel="noreferrer">Open original PDF</a></div>:null}
       {!error&&!renderError&&!size&&<div className="loading-label">Rendering page…</div>}
       <div ref={surface} className="pdf-surface" style={size?{width:size.width,height:size.height}:undefined}>

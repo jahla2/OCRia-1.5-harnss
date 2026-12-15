@@ -21,7 +21,7 @@ export function validBox(b) {
   return Array.isArray(b)&&b.length===4&&b.every(Number.isFinite)&&b[2]>b[0]&&b[3]>b[1];
 }
 export function compatibleGeometry(native,viewport) {
-  if(!native||!viewport||native.width<=0||native.height<=0)return false;
+  if(!native||!viewport||![native.width,native.height,viewport.width,viewport.height].every(v=>Number.isFinite(v)&&v>0))return false;
   // Source boxes are documented top-left points. Suppress on page-size mismatch.
   return Math.abs(native.width-viewport.width)<=Math.max(2,viewport.width*.015)&&
     Math.abs(native.height-viewport.height)<=Math.max(2,viewport.height*.015);
