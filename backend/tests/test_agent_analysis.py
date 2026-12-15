@@ -39,6 +39,14 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.e.call("select_evidence",{"field":"supplier","id":eid,"quote":"Beta Ltd"})
 
+    def test_atomic_batch_selection(self):
+        eid=self.e.call("find_text",{"query":"Alpha Ltd"})[0]["id"]
+        good={"field":"supplier","id":eid,"quote":"Alpha Ltd"}
+        with self.assertRaises(ValueError):
+            self.e.call("submit_fields",{"fields":[good,{"field":"customer","id":"invented"}]})
+        self.assertEqual(self.e.selected,[])
+        self.assertEqual(self.e.call("submit_fields",{"fields":[good]})[0]["source_value"],"Alpha Ltd")
+
     def test_invalid_tool_and_unexposed_evidence(self):
         for tool,args in [("delete_document",{}),("read_evidence",{"id":"p1:text:1"}),
             ("find_text",{"query":"Alpha","page":999}),("select_evidence",{"field":"amount","id":"invented"})]:
@@ -90,6 +98,17 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(a["model_status"],"grounded_selection")
         self.assertEqual(len(calls),3)
         self.assertEqual(calls[1][-1]["role"],"tool")
+
+    def test_batch_finishes_without_extra_model_call(self):
+        from backend.app.agent_graph import run
+        calls=[]
+        def provider(*args):
+            calls.append(1)
+            return {"message":{"tool_calls":[{"function":{"name":"submit_fields","arguments":{"fields":[{"field":"supplier","id":"p1:text:1","quote":"Alpha Ltd"}]}}}]}}
+        a=run(*fixture(),prompt="Identify supplier",mode="agent",provider=provider)
+        self.assertEqual(a["selected"][0]["source_value"],"Alpha Ltd")
+        self.assertEqual(len(calls),1)
+        self.assertEqual(a["model_status"],"grounded_selection")
 
     def test_unavailable_model_fallback_and_fast_path(self):
         from backend.app.agent_graph import run

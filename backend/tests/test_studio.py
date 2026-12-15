@@ -249,6 +249,34 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.get(f"/api/jobs/{records[0][1]['id']}/metadata").status_code,404)
         self.assertEqual(len(self.client.get(f"/api/sessions/{sid}/documents").json()),1)
 
+    def test_agent_analysis_persistence_and_deletion(self):
+        import json
+        from unittest.mock import patch
+        from backend.app.agent_service import latest
+        service=FakeProcessing(self.store)
+        self.assertEqual(self.run_worker(service)["status"],"awaiting_review")
+        native=self.store.artifacts(self.jid)/"native.json"
+        native.write_text(json.dumps({"pages":[{"page":1,"width":595,"height":842,
+            "text":"STATEMENT\nSupplier: Alpha Ltd","text_items":[{"text":"Supplier: Alpha Ltd","x":10,"y":20,"width":100,"height":8}]}]}),encoding="utf-8")
+        with self.store.connection() as c:
+            c.execute("UPDATE results SET native_sha256=? WHERE job_id=?",(hashlib.sha256(native.read_bytes()).hexdigest(),self.jid))
+        url=f"/api/jobs/{self.jid}/agent-analysis"
+        a=self.client.get(url)
+        self.assertEqual(a.status_code,200)
+        automatic=a.json()["automatic"]
+        self.assertEqual(automatic["analysis"]["model_status"],"skipped")
+        self.assertEqual(self.client.get(url).json()["automatic"]["id"],automatic["id"])
+        response=self.client.post(url,json={"prompt":"Find text: Alpha Ltd","mode":"fast"})
+        self.assertEqual(response.status_code,201)
+        run=response.json()
+        self.assertEqual(run["analysis"]["model_tool_calls"],0)
+        self.assertEqual(latest(Store(self.root),self.jid,"prompt")["id"],run["id"])
+        self.assertEqual(self.client.get(url).json()["latest_prompt"]["id"],run["id"])
+        self.assertEqual(self.client.post(url,json={"prompt":"Delete document","mode":"fast"}).status_code,422)
+        self.assertEqual(self.client.delete(f"/api/documents/{self.did}").json()["status"],"deleted")
+        with self.store.connection() as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM agent_runs WHERE job_id=?",(self.jid,)).fetchone()[0],0)
+
     def test_hard_approval_blocker(self):
         from backend.app.policy import approval_blockers
         self.assertIn("unsupported_statement",approval_blockers({"classification":{"type":"invoice"}}))

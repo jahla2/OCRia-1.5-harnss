@@ -226,6 +226,14 @@ class Evidence:
                 return found
         if name == "read_evidence" and set(args) == {"id"} and isinstance(args["id"], str) and args["id"] in self.exposed:
             return self.expose(args["id"])
+        if name == "submit_fields" and set(args) == {"fields"} and isinstance(args["fields"], list) and 1 <= len(args["fields"]) <= 8:
+            previous = list(self.selected)
+            try:
+                results = [self.call("select_evidence", entry) for entry in args["fields"]]
+            except (ValueError, TypeError, KeyError):
+                self.selected[:] = previous
+                raise ValueError("Batch contains invalid evidence")
+            return results
         if name == "select_evidence" and set(args) in ({"field", "id"}, {"field", "id", "quote"}) and isinstance(args["field"], str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_ ]{0,63}", args["field"]) and isinstance(args["id"], str):
             eid = args["id"]
             if eid in self.exposed and self.items[eid]["text"].strip() and len(self.items[eid]["text"]) <= 600 and len(self.selected) < 12:

@@ -43,7 +43,7 @@ export default function AgentAnalysis({jobId,onSelect}){
   const data=useResource(path);
   const [prompt,setPrompt]=useState(""),[mode,setMode]=useState("agent"),[model,setModel]=useState("qwen3.5:0.8b");
   const [current,setCurrent]=useState(null),[view,setView]=useState("automatic"),[busy,setBusy]=useState(false),[error,setError]=useState("");
-  useEffect(()=>{if(data.data?.latest_prompt)setCurrent(v=>v||data.data.latest_prompt)},[data.data]);
+  useEffect(()=>{if(data.data?.latest_prompt)setCurrent(v=>!v||data.data.latest_prompt.created_at>=v.created_at?data.data.latest_prompt:v)},[data.data]);
   async function submit(e){
     e.preventDefault();setBusy(true);setError("");
     try{
