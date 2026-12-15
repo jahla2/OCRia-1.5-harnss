@@ -1,0 +1,157 @@
+"""Local-only FastAPI studio foundation. Do not expose publicly."""
+import hashlib
+import os
+import shutil
+from datetime import date
+from pathlib import Path
+from typing import Literal
+from fastapi import FastAPI,File,UploadFile,HTTPException,Request
+from fastapi.responses import FileResponse,JSONResponse
+from pydantic import BaseModel,Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from .db import ROOT,Store,Conflict,Missing,uid
+from .processing import configuration
+from .policy import approval_blockers
+
+MAX_UPLOAD=100*1024*1024
+
+class SessionInput(BaseModel):
+    entity:str=Field(min_length=1,max_length=128)
+    supplier:str=Field(min_length=1,max_length=128)
+    currency:str=Field(pattern=r"^[A-Z]{3}$")
+    period_start:date
+    period_end:date
+
+class JobInput(BaseModel):
+    document_id:str
+    mode:Literal["rules","hybrid"]="rules"
+
+class DecisionInput(BaseModel):
+    revision_hash:str=Field(pattern=r"^[a-f0-9]{64}$")
+    decision:Literal["approve","reject"]
+    actor:str=Field(min_length=1,max_length=128)
+    reason:str=Field(min_length=1,max_length=2000)
+    confirmed:bool=False
+
+def create_app(root=None):
+    store=Store(root or Path(os.environ.get("OCRIA_STORAGE",str(ROOT/"storage"))))
+    app=FastAPI(title="OCRia Intelligence Studio",version="3.0.0")
+    app.state.store=store
+    app.add_middleware(TrustedHostMiddleware,allowed_hosts=["127.0.0.1","localhost"])
+
+    @app.middleware("http")
+    async def local_browser_guard(request:Request,call_next):
+        # No cross-origin writes, even from a public web page targeting localhost.
+        origin=request.headers.get("origin")
+        host=request.headers.get("host")
+        if origin and origin not in ("http://"+str(host),"https://"+str(host)):
+            return JSONResponse(status_code=403,content={"detail":"Cross-origin access denied"})
+        response=await call_next(request)
+        response.headers["Cache-Control"]="no-store"
+        response.headers["X-Content-Type-Options"]="nosniff"
+        return response
+
+    @app.exception_handler(Missing)
+    async def missing(request,exc):
+        return JSONResponse(status_code=404,content={"detail":str(exc)})
+
+    @app.exception_handler(Conflict)
+    async def conflict(request,exc):
+        return JSONResponse(status_code=409,content={"detail":str(exc)})
+
+    @app.get("/health")
+    def health():
+        return {"status":"ok","database":"sqlite","mode":"local","worker":"separate_process"}
+
+    @app.post("/api/sessions",status_code=201)
+    def session(body:SessionInput):
+        if body.period_end<body.period_start or not body.entity.strip() or not body.supplier.strip():
+            raise HTTPException(422,"Invalid session")
+        return store.create_session(body.model_dump(mode="json"))
+
+    @app.get("/api/sessions")
+    def sessions():
+        return store.sessions()
+
+    @app.get("/api/sessions/{sid}/documents")
+    def documents(sid:str):
+        return store.documents(sid)
+
+    @app.post("/api/sessions/{sid}/documents",status_code=201)
+    def upload(sid:str,file:UploadFile=File(...)):
+        store.session(sid)
+        name=(file.filename or "").replace("\\","/").split("/")[-1]
+        if not name.lower().endswith(".pdf") or len(name)>255:
+            raise HTTPException(415,"PDF only")
+        did=uid()
+        folder=store.files/did
+        folder.mkdir()
+        path=folder/"original.pdf"
+        keep=False
+        try:
+            digest=hashlib.sha256()
+            size=0
+            with path.open("xb") as target:
+                while chunk:=file.file.read(1024*1024):
+                    if size==0 and not chunk.startswith(b"%PDF-"):
+                        raise HTTPException(415,"Invalid PDF signature")
+                    size+=len(chunk)
+                    if size>MAX_UPLOAD:
+                        raise HTTPException(413,"PDF exceeds 100 MiB")
+                    digest.update(chunk)
+                    target.write(chunk)
+            if not size:
+                raise HTTPException(422,"Empty PDF")
+            document,keep=store.register(sid,did,name,digest.hexdigest(),size)
+            return {**document,"duplicate_upload":not keep}
+        finally:
+            if not keep:
+                shutil.rmtree(folder,ignore_errors=True)
+            file.file.close()
+
+    @app.get("/api/documents/{did}/file")
+    def original(did:str):
+        p=store.original(did)
+        if not p.is_file():
+            raise Missing("Original not found")
+        return FileResponse(p,media_type="application/pdf",filename="original.pdf",content_disposition_type="inline")
+
+    @app.post("/api/jobs",status_code=202)
+    def enqueue(body:JobInput):
+        doc=store.document(body.document_id)
+        return store.enqueue(doc["id"],configuration(store,doc["session_id"],body.mode))
+
+    @app.get("/api/jobs/{jid}")
+    def job(jid:str):
+        return store.job(jid)
+
+    @app.post("/api/jobs/{jid}/retry",status_code=202)
+    def retry(jid:str):
+        return store.retry(jid)
+
+    @app.get("/api/jobs/{jid}/events")
+    def events(jid:str,after:int=0):
+        return store.events(jid,max(0,after))
+
+    @app.get("/api/jobs/{jid}/results")
+    def results(jid:str):
+        r=store.result(jid)
+        return {**r,"approval_blockers":approval_blockers(r["canonical"]),"decision":store.decision(jid)}
+
+    @app.get("/api/jobs/{jid}/artifacts/{name}")
+    def artifact(jid:str,name:Literal["native.json","intelligent.json","canonical.json","transactions.csv"]):
+        store.result(jid)
+        path=store.artifacts(jid)/name
+        if not path.is_file():
+            raise Missing("Artifact not found")
+        return FileResponse(path,filename=name,media_type="text/csv" if name.endswith(".csv") else "application/json")
+
+    @app.post("/api/jobs/{jid}/decision",status_code=202)
+    def decision(jid:str,body:DecisionInput):
+        if not body.actor.strip() or not body.reason.strip():
+            raise HTTPException(422,"Actor and reason required")
+        return store.decide(jid,body.model_dump())
+
+    return app
+
+app=create_app()

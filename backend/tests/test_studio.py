@@ -1,0 +1,83 @@
+"""Synthetic V3 integration tests. No real customer documents or OCR inference."""
+import hashlib
+import tempfile
+import unittest
+from pathlib import Path
+from fastapi.testclient import TestClient
+from backend.app.db import Store,Conflict
+from backend.app.main import create_app
+from backend.app.processing import configuration
+from backend.app.workflows import SqliteSaver,compile_graph,run_claimed
+
+class FakeProcessing:
+    def __init__(self,store):
+        self.store=store
+        self.ocr_calls=0
+    def ocr(self,jid):
+        self.ocr_calls+=1
+    def intelligence(self,jid):
+        canonical={"classification":{"type":"statement"},"status":"review_required",
+                   "quality":{"unresolved_page_issues":[],"unresolved_native_table_issues":[]},
+                   "table_candidates":[],"statements":[{"validation":{"status":"consistent"},"rows":[{"issues":[]}]}]}
+        self.store.save_result(jid,"a"*64,"b"*64,canonical,{"ocr_seconds":.1})
+        return "a"*64
+
+class WorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name)
+        self.store=Store(self.root)
+        self.client=TestClient(create_app(self.root),base_url="http://127.0.0.1:8000")
+        self.addCleanup(self.client.close)
+        session=self.client.post("/api/sessions",json={"entity":"Test entity","supplier":"Test supplier","currency":"NZD",
+                   "period_start":"2026-01-01","period_end":"2026-01-31"})
+        self.assertEqual(session.status_code,201)
+        self.sid=session.json()["id"]
+        # Signature-only synthetic upload, never passed to real OCR.
+        self.upload=lambda:self.client.post(f"/api/sessions/{self.sid}/documents",files={"file":("fixture.pdf",b"%PDF-1.4\nsynthetic","application/pdf")})
+        doc=self.upload().json()
+        self.did=doc["id"]
+        self.jid=self.client.post("/api/jobs",json={"document_id":self.did}).json()["id"]
+
+    def run_worker(self,service):
+        with SqliteSaver.from_conn_string(str(self.store.checkpoints)) as saver:
+            graph=compile_graph(self.store,service,saver)
+            return run_claimed(graph,self.store,self.store.claim())
+
+    def test_upload_dedup_and_queue_idempotency(self):
+        second=self.upload()
+        self.assertTrue(second.json()["duplicate_upload"])
+        self.assertEqual(second.json()["id"],self.did)
+        self.assertEqual(self.client.post("/api/jobs",json={"document_id":self.did}).json()["id"],self.jid)
+
+    def test_checkpoint_review_restart_and_approval(self):
+        service=FakeProcessing(self.store)
+        self.assertEqual(self.run_worker(service)["status"],"awaiting_review")
+        self.assertEqual(service.ocr_calls,1)
+        body={"revision_hash":"c"*64,"decision":"approve","actor":"reviewer","reason":"Checked source","confirmed":True}
+        self.assertEqual(self.client.post(f"/api/jobs/{self.jid}/decision",json=body).status_code,409)
+        body["revision_hash"]="a"*64
+        self.assertEqual(self.client.post(f"/api/jobs/{self.jid}/decision",json=body).status_code,202)
+        # Fresh checkpointer and graph simulates process restart.
+        self.assertEqual(self.run_worker(service)["status"],"approved")
+        self.assertEqual(service.ocr_calls,1)
+        self.assertEqual(self.client.post(f"/api/jobs/{self.jid}/decision",json=body).status_code,409)
+
+    def test_atomic_claim_and_operator_recovery(self):
+        self.assertEqual(self.store.claim()["id"],self.jid)
+        self.assertIsNone(self.store.claim())
+        self.assertEqual(self.store.recover_stopped_worker(),1)
+        self.assertEqual(self.store.claim()["id"],self.jid)
+
+    def test_cross_origin_and_invalid_file(self):
+        self.assertEqual(self.client.get("/health",headers={"Origin":"https://evil.example"}).status_code,403)
+        bad=self.client.post(f"/api/sessions/{self.sid}/documents",files={"file":("bad.pdf",b"not pdf","application/pdf")})
+        self.assertEqual(bad.status_code,415)
+
+    def test_hard_approval_blocker(self):
+        from backend.app.policy import approval_blockers
+        self.assertIn("unsupported_statement",approval_blockers({"classification":{"type":"invoice"}}))
+
+if __name__=="__main__":
+    unittest.main()

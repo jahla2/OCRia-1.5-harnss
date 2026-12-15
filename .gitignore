@@ -27,3 +27,8 @@ memory/
 canonical_previews/
 transactions.csv
 *_canonical.json
+
+# Studio local customer files and application databases
+storage/
+*.db
+*.db-*

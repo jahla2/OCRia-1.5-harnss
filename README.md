@@ -89,3 +89,7 @@ See [V2.md](V2.md). The agent now exports canonical.json with candidate transact
 ## V2.1 quality and exports
 
 See [V2.1.md](V2.1.md) for evidence-level geometry, transaction completeness, review status, CSV and visual overlays.
+
+## V3.0 Studio foundation
+
+[Local FastAPI + LangGraph + SQLite setup](docs/V3_STUDIO.md). Existing harness stays supported. Install requirements-studio.txt for the optional backend.
