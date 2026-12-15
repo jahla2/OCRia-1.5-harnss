@@ -141,6 +141,64 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(cfg["dpi"],250)
         self.assertFalse(cfg["word_boxes"])
 
+    def test_delete_processed_document_and_checkpoint(self):
+        service=FakeProcessing(self.store)
+        self.assertEqual(self.run_worker(service)["status"],"awaiting_review")
+        original=self.store.original(self.did).parent
+        artifacts=self.store.artifacts(self.jid)
+        (artifacts/"images").mkdir()
+        (artifacts/"images"/"logo.png").write_bytes(b"fixture")
+        (artifacts/"native.json").write_text("{}",encoding="utf-8")
+        outside=self.root/"outside.pdf"
+        outside.write_bytes(b"keep")
+        response=self.client.delete(f"/api/documents/{self.did}")
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.json()["status"],"deleted")
+        self.assertFalse(original.exists())
+        self.assertFalse(artifacts.exists())
+        self.assertTrue(outside.is_file())
+        self.assertEqual(self.client.get(f"/api/jobs/{self.jid}").status_code,404)
+        self.assertEqual(self.client.get(f"/api/sessions/{self.sid}/documents").json(),[])
+        with self.store.connection() as c:
+            for table in ("jobs","results","decisions","events","pending_deletions"):
+                self.assertEqual(c.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0],0)
+        with SqliteSaver.from_conn_string(str(self.store.checkpoints)) as saver:
+            self.assertIsNone(saver.get_tuple({"configurable":{"thread_id":self.jid}}))
+
+    def test_delete_session_blocked_while_active_then_cleans_only_scope(self):
+        from document_agent import Memory
+        self.assertEqual(self.client.delete(f"/api/sessions/{self.sid}").status_code,409)
+        self.assertEqual(self.run_worker(FakeProcessing(self.store))["status"],"awaiting_review")
+        other=self.store.create_session({"entity":"Other","supplier":"Other","currency":"NZD","period_start":"2026-01-01","period_end":"2026-01-31"})
+        Memory(self.store.memory,self.sid).approve("a"*64,[0])
+        Memory(self.store.memory,other["id"]).approve("a"*64,[1])
+        second=self.client.post(f"/api/sessions/{self.sid}/documents",files={"file":("second.pdf",b"%PDF-1.4\nsecond","application/pdf")}).json()
+        untouched=self.client.post(f"/api/sessions/{other['id']}/documents",files={"file":("other.pdf",b"%PDF-1.4\nother","application/pdf")}).json()
+        second_folder=self.store.original(second["id"]).parent
+        other_path=self.store.original(untouched["id"])
+        response=self.client.delete(f"/api/sessions/{self.sid}")
+        self.assertEqual(response.json()["status"],"deleted")
+        self.assertEqual(response.json()["documents_deleted"],2)
+        self.assertFalse(second_folder.exists())
+        self.assertTrue(other_path.is_file())
+        self.assertEqual(Memory(self.store.memory,other["id"]).get("a"*64),[1])
+        self.assertIsNone(Memory(self.store.memory,self.sid).get("a"*64))
+        self.assertEqual([s["id"] for s in self.client.get("/api/sessions").json()],[other["id"]])
+
+    def test_cleanup_failure_is_retryable(self):
+        from unittest.mock import patch
+        self.assertEqual(self.run_worker(FakeProcessing(self.store))["status"],"awaiting_review")
+        folder=self.store.original(self.did).parent
+        with patch("backend.app.deletion.shutil.rmtree",side_effect=PermissionError("locked")):
+            result=self.client.delete(f"/api/documents/{self.did}").json()
+        self.assertEqual(result["status"],"cleanup_pending")
+        self.assertTrue(folder.exists())
+        self.assertEqual(self.client.get("/api/deletions").json()[0]["id"],result["cleanup_id"])
+        retry=self.client.post(f"/api/deletions/{result['cleanup_id']}/retry").json()
+        self.assertEqual(retry["status"],"deleted")
+        self.assertFalse(folder.exists())
+        self.assertEqual(self.client.get("/api/deletions").json(),[])
+
     def test_hard_approval_blocker(self):
         from backend.app.policy import approval_blockers
         self.assertIn("unsupported_statement",approval_blockers({"classification":{"type":"invoice"}}))

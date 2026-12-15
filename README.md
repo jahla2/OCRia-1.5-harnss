@@ -101,3 +101,7 @@ See [V2.1.md](V2.1.md) for evidence-level geometry, transaction completeness, re
 ## Whole-document view
 
 [V3.1.1 complete document extraction](docs/V3.1.1_DOCUMENT.md): Studio full profile, native text, layout and embedded images, separate from financial transactions.
+
+## Session and document deletion
+
+[Delete Studio records and stored files safely](docs/V3.1.2_DELETE.md).

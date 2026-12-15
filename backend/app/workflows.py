@@ -78,12 +78,11 @@ def run_claimed(graph,store,job):
             graph.invoke(None,config,durability="sync")
         snapshot=graph.get_state(config)
         if interrupted(snapshot):
-            store.finish(jid,"awaiting_review")
+            return store.finish(jid,"awaiting_review")
         elif not snapshot.next and snapshot.values.get("outcome") in ("approved","rejected"):
-            store.finish(jid,snapshot.values["outcome"])
+            return store.finish(jid,snapshot.values["outcome"])
         else:
             raise RuntimeError("Graph stopped without a terminal result or review interrupt")
     except Exception as exc:
         # No document content or local paths in database error messages.
-        store.finish(jid,"failed",type(exc).__name__)
-    return store.job(jid)
+        return store.finish(jid,"failed",type(exc).__name__)

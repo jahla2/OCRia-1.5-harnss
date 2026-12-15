@@ -61,6 +61,9 @@ class Store:
                     id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT REFERENCES jobs(id),
                     event TEXT NOT NULL, detail_json TEXT NOT NULL, created_at TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS idx_events_job ON events(job_id,id);
+                CREATE TABLE IF NOT EXISTS pending_deletions(
+                    id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('session','document')),
+                    payload_json TEXT NOT NULL, created_at TEXT NOT NULL, error_code TEXT);
             """)
 
     @contextmanager
@@ -127,10 +130,11 @@ class Store:
         self.document(did)
         return self.files/did/"original.pdf"
 
-    def artifacts(self,job_id):
+    def artifacts(self,job_id,create=True):
         self.job(job_id)
         path=self.root/"artifacts"/job_id
-        path.mkdir(parents=True,exist_ok=True)
+        if create:
+            path.mkdir(parents=True,exist_ok=True)
         return path
 
     def enqueue(self,did,cfg):
@@ -176,6 +180,7 @@ class Store:
             if changed!=1:
                 raise Conflict("Job is not running")
             self.event(c,jid,status,{"error_code":error} if error else {})
+            return self.one(c,"SELECT * FROM jobs WHERE id=?",(jid,))
 
     def retry(self,jid):
         with self.connection() as c:

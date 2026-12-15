@@ -12,6 +12,7 @@ const paths={
   layers:<><path d="m12 3 9 5-9 5-9-5Zm-9 9 9 5 9-5m-18 5 9 5 9-5"/></>,
   arrows:<><path d="M3 8h17m-5-5 5 5-5 5M21 16H4m5-5-5 5 5 5"/></>,
   database:<><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/></>,
+  trash:<><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7"/></>,
   close:<path d="m6 6 12 12M18 6 6 18"/>,
   download:<path d="M12 3v13m-5-5 5 5 5-5M4 18v3h16v-3"/>,
   search:<><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></>,

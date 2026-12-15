@@ -8,7 +8,7 @@ IMAGE_TYPES={".png":"image/png",".jpg":"image/jpeg",".jpeg":"image/jpeg",".webp"
 
 def native_for(store,jid):
     result=store.result(jid)
-    folder=store.artifacts(jid)
+    folder=store.artifacts(jid,create=False)
     path=folder/"native.json"
     if not path.is_file() or file_hash(path)!=result["native_sha256"]:
         raise Conflict("Native artifact unavailable or identity changed")

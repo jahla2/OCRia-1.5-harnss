@@ -92,11 +92,15 @@ function Activity({events,error}){
 function App(){
   const health=useResource("/health",5000);
   const sessions=useResource("/api/sessions",10000);
+  const deletions=useResource("/api/deletions",10000);
+  const [removedSessions,setRemovedSessions]=useState([]),[removedDocs,setRemovedDocs]=useState([]);
+  const visibleSessions=(sessions.data||[]).filter(s=>!removedSessions.includes(s.id));
   const [sid,setSid]=useState(""),[did,setDid]=useState(""),[newSession,setNewSession]=useState(false),[files,setFiles]=useState([]),[mode,setMode]=useState("rules");
   const [busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState(""),[tab,setTab]=useState("document"),[page,setPage]=useState(1),[selected,setSelected]=useState(null);
   const docs=useResource(sid?"/api/sessions/"+sid+"/documents":null,1500);
-  const session=sessions.data?.find(s=>s.id===sid);
-  const doc=docs.data?.find(d=>d.id===did);
+  const visibleDocs=(docs.data||[]).filter(d=>!removedDocs.includes(d.id));
+  const session=visibleSessions.find(s=>s.id===sid);
+  const doc=visibleDocs.find(d=>d.id===did);
   const jid=doc?.job_id;
   const job=useResource(jid?"/api/jobs/"+jid:null,1000);
   const ready=RESULT_STATES.has(job.data?.status)||job.data?.stage==="resume_review";
@@ -112,10 +116,10 @@ function App(){
   const rows=useMemo(()=>rowsFrom(canonical),[canonical]);
   const financial=financialSummary(canonical);
   const jobStatus=job.data?.status||doc?.job_status;
-  const pending=docs.data?.filter(d=>ACTIVE.has(d.job_status)).length||0;
-  const review=docs.data?.filter(d=>d.job_status==="awaiting_review").length||0;
-  useEffect(()=>{if(!sid&&sessions.data?.length)setSid(sessions.data[0].id)},[sid,sessions.data]);
-  useEffect(()=>{if(!did&&docs.data?.length)setDid(docs.data[0].id)},[did,docs.data]);
+  const pending=visibleDocs.filter(d=>ACTIVE.has(d.job_status)).length;
+  const review=visibleDocs.filter(d=>d.job_status==="awaiting_review").length;
+  useEffect(()=>{if(!sid&&visibleSessions.length)setSid(visibleSessions[0].id)},[sid,sessions.data,removedSessions]);
+  useEffect(()=>{if(!did&&visibleDocs.length)setDid(visibleDocs[0].id)},[did,docs.data,removedDocs]);
   useEffect(()=>{setPage(1);setSelected(null);setTab("document")},[did]);
   function chooseSession(id){setSid(id);setDid("");setSelected(null);setPage(1);setFiles([]);setError("");setNotice("");}
   function selectField(row,role){if(!row.fields?.[role])return;setPage(row.page);setSelected({key:row.key+":"+role,row,role,field:row.fields[role]});}
@@ -140,19 +144,47 @@ function App(){
     setFiles([]);docs.refresh();setNotice(uploaded+" registered ("+duplicates+" existing), "+queued+" job requests accepted.");
     if(failures.length)throw new Error(failures.join(" | "));
   })}
+  function removeSession(s){
+    if(!window.confirm("Permanently delete session \""+s.supplier+"\"? This removes ALL its registered PDFs, extraction files, review history and saved session memory from Studio storage. This cannot be undone. Your original files outside Studio are kept."))return;
+    return action(async()=>{
+      const response=await request("/api/sessions/"+s.id,{method:"DELETE"});
+      setRemovedSessions(v=>[...v,s.id]);
+      if(sid===s.id)chooseSession(visibleSessions.find(x=>x.id!==s.id)?.id||"");
+      sessions.refresh();docs.refresh();deletions.refresh();
+      if(response.status==="cleanup_pending")setError("Session removed from registry. Some files or workflow data could not be removed yet. Retry cleanup below.");
+      else setNotice("Session and its stored files deleted ("+response.documents_deleted+" documents).");
+    });
+  }
+  function removeDocument(d){
+    if(!window.confirm("Permanently delete \""+d.name+"\" and its stored PDF, extraction files, job and review history? This cannot be undone. Other documents and your original file outside Studio are kept."))return;
+    return action(async()=>{
+      const response=await request("/api/documents/"+d.id,{method:"DELETE"});
+      setRemovedDocs(v=>[...v,d.id]);
+      if(did===d.id){setDid(visibleDocs.find(x=>x.id!==d.id)?.id||"");setSelected(null);setPage(1)}
+      docs.refresh();deletions.refresh();
+      if(response.status==="cleanup_pending")setError("Document removed from registry. Some files or workflow data remain. Retry cleanup below.");
+      else setNotice("Document and its stored files deleted.");
+    });
+  }
+  function retryCleanup(ticket){return action(async()=>{
+    const response=await post("/api/deletions/"+ticket.id+"/retry",{});
+    deletions.refresh();
+    if(response.status==="cleanup_pending")throw new Error("Cleanup still pending. Close open PDF/artifact files and retry. "+response.error_code);
+    setNotice("Pending deletion cleanup completed.");
+  })}
   const decide=body=>action(async()=>{await post("/api/jobs/"+jid+"/decision",body);job.refresh();docs.refresh();result.refresh();setNotice("Decision saved. Worker will resume the checkpoint.");});
   return <div className="app-shell">
     <aside className="sidebar">
       <div className="brand"><span className="brand-mark"><Icon name="scan" size={25}/></span><div><strong>OCRia<span>.</span></strong><small>INTELLIGENCE STUDIO</small></div></div>
       <div className="workspace-label">WORKSPACE</div>
-      <div className="nav-item active"><Icon name="folder"/>Documents <span>{docs.data?.length??0}</span></div>
+      <div className="nav-item active"><Icon name="folder"/>Documents <span>{visibleDocs.length}</span></div>
       <div className="nav-item planned"><Icon name="layers"/>Consolidation <small>Planned</small></div>
       <div className="nav-item planned"><Icon name="arrows"/>Reconciliation <small>Planned</small></div>
       <div className="nav-item planned"><Icon name="database"/>Templates <small>Planned</small></div>
       <div className="side-divider"/>
       <div className="workspace-label">PROCESSING SESSIONS</div>
       <button className="side-add" disabled={busy} onClick={()=>setNewSession(v=>!v)}><Icon name="plus"/>New session</button>
-      <div className="session-list">{(sessions.data||[]).map(s=><button disabled={busy} key={s.id} className={"session-item "+(sid===s.id?"selected":"")} onClick={()=>chooseSession(s.id)}><span className="session-avatar">{s.supplier.slice(0,2).toUpperCase()}</span><span><strong>{s.supplier}</strong><small>{s.currency} · {s.period_start}</small></span></button>)}</div>
+      <div className="session-list">{visibleSessions.map(s=><div key={s.id} className={"session-entry "+(sid===s.id?"selected":"")}><button disabled={busy} className="session-item" onClick={()=>chooseSession(s.id)}><span className="session-avatar">{s.supplier.slice(0,2).toUpperCase()}</span><span><strong>{s.supplier}</strong><small>{s.currency} · {s.period_start}</small></span></button><button className="session-delete" disabled={busy||(sid===s.id&&pending>0)} onClick={()=>removeSession(s)} title="Delete session and stored files" aria-label={"Delete session "+s.supplier}><Icon name="trash" size={16}/></button></div>)}</div>
       <div className="sidebar-bottom"><span className={"connection-dot "+(health.data&&!health.error?"online":"")}/><div><strong>{health.data&&!health.error?"Local API connected":"API unavailable"}</strong><small>SQLite · LangGraph · CPU</small></div></div>
     </aside>
     <main className="main">
@@ -161,14 +193,15 @@ function App(){
         <ErrorLine error={error||sessions.error||docs.error||job.error}/>
         {health.error&&<div className="notice">API disconnected. Start the FastAPI process on port 8000. Existing values may be stale.</div>}
         {notice&&<div className="success-notice" role="status"><Icon name="check"/>{notice}</div>}
+        {(deletions.data||[]).map(ticket=><div className="notice pending-cleanup" key={ticket.id}><Icon name="warning"/><span>Pending {ticket.kind} cleanup. Close open PDF or artifact files and retry. {ticket.error_code||""}</span><button className="secondary" disabled={busy} onClick={()=>retryCleanup(ticket)}>Retry cleanup</button></div>)}
         {newSession&&<SessionForm busy={busy} onCreate={createSession} onClose={()=>setNewSession(false)}/>}
         {!sid?<section className="panel"><Empty title="Start your first session" detail="Create a supplier session, then upload a PDF to begin processing." icon="folder"/><div className="center"><button className="primary" onClick={()=>setNewSession(true)}><Icon name="plus"/>Create session</button></div></section>:<>
         <div className="session-heading"><div><h2>{session?.supplier||"Processing session"}</h2><p>{session?.entity||"—"} · {session?.currency||"—"} · {session?.period_start||"—"} to {session?.period_end||"—"}</p></div><span className="pill">Local single-user workspace</span></div>
-        <div className="metric-grid"><Metric name="Registered files" value={docs.data?.length??"—"} detail="Current session"/><Metric name="Queued / running" value={pending} detail="Worker jobs"/><Metric name="Awaiting review" value={review} detail="Human verification"/><Metric name="Approved" value={docs.data?.filter(d=>d.job_status==="approved").length??"—"} detail="Recorded decisions"/></div>
+        <div className="metric-grid"><Metric name="Registered files" value={docs.data?visibleDocs.length:"—"} detail="Current session"/><Metric name="Queued / running" value={pending} detail="Worker jobs"/><Metric name="Awaiting review" value={review} detail="Human verification"/><Metric name="Approved" value={docs.data?visibleDocs.filter(d=>d.job_status==="approved").length:"—"} detail="Recorded decisions"/></div>
         <section className="panel registry"><div className="panel-head"><div><h2>Document registry</h2><small>Register PDFs and run the existing CPU pipeline</small></div><span className="pill">PDF · max 100 MiB each</span></div>
           <div className="upload-row"><label className="file-picker"><Icon name="upload"/><span>{files.length?files.length+" PDF(s) selected":"Choose PDF files"}</span><input key={sid+":"+files.length} type="file" accept=".pdf,application/pdf" multiple disabled={busy} onChange={e=>setFiles(Array.from(e.target.files||[]))}/></label><label className="mode-label">Processing mode<select value={mode} disabled={busy} onChange={e=>setMode(e.target.value)}><option value="rules">Rules · fast</option><option value="hybrid">Hybrid · local Qwen</option></select></label><button className="primary" disabled={busy||!files.length} onClick={upload}><Icon name="upload"/>{busy?"Working…":"Upload & process"}</button></div>
           {files.length>0&&<small className="selected-files">{files.map(f=>f.name).join(" · ")}</small>}
-          <div className="registry-list">{(docs.data||[]).length===0?<p className="muted registry-empty">No documents registered yet.</p>:(docs.data||[]).map(d=><button key={d.id} disabled={busy} onClick={()=>{setSelected(null);setPage(1);setDid(d.id)}} className={"document-row "+(did===d.id?"active-doc":"")}><span className="document-icon"><Icon name="file" size={22}/></span><span className="document-name"><strong>{d.name}</strong><small>{(d.size/1024/1024).toFixed(2)} MB · {d.sha256.slice(0,12)}…</small></span><Badge value={d.job_status}/><Icon name="right"/></button>)}</div>
+          <div className="registry-list">{visibleDocs.length===0?<p className="muted registry-empty">No documents registered yet.</p>:visibleDocs.map(d=><div key={d.id} className={"document-entry "+(did===d.id?"active-doc":"")}><button disabled={busy} onClick={()=>{setSelected(null);setPage(1);setDid(d.id)}} className="document-row"><span className="document-icon"><Icon name="file" size={22}/></span><span className="document-name"><strong>{d.name}</strong><small>{(d.size/1024/1024).toFixed(2)} MB · {d.sha256.slice(0,12)}…</small></span><Badge value={d.job_status}/><Icon name="right"/></button><button className="document-delete" disabled={busy||ACTIVE.has(d.job_status)} onClick={()=>removeDocument(d)} title={ACTIVE.has(d.job_status)?"Wait until processing completes":"Delete document and stored files"} aria-label={"Delete document "+d.name}><Icon name="trash" size={17}/></button></div>)}</div>
         </section>
         {doc&&<section className="review-header"><div><span className="eyebrow">DOCUMENT REVIEW</span><h2>{doc.name}</h2><div className="button-row"><Badge value={jobStatus}/><span className="muted">Stage: {label(job.data?.stage||"registered")}</span></div></div>
           <div className="button-row">{!jid&&<button className="primary" disabled={busy} onClick={()=>action(async()=>{await post("/api/jobs",{document_id:doc.id,mode});docs.refresh()})}>Start processing</button>}
@@ -193,7 +226,7 @@ function App(){
         </div>}
         </>}
       </div>
-      <footer className="main-footer">OCRia Studio v3.1.1 · Data stays on this machine · Financial consolidation and external reconciliation are not yet implemented.</footer>
+      <footer className="main-footer">OCRia Studio v3.1.2 · Data stays on this machine · Financial consolidation and external reconciliation are not yet implemented.</footer>
     </main>
   </div>
 }

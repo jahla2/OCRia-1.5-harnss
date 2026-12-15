@@ -16,6 +16,7 @@ from .db import ROOT,Store,Conflict,Missing,uid
 from .processing import configuration
 from .policy import approval_blockers
 from .document_content import native_for,document_page,image_file
+from .deletion import delete,cleanup,pending
 
 MAX_UPLOAD=100*1024*1024
 
@@ -85,6 +86,22 @@ def create_app(root=None):
     def sessions():
         return store.sessions()
 
+    @app.delete("/api/sessions/{sid}")
+    def delete_session(sid:str):
+        return delete(store,"session",sid)
+
+    @app.delete("/api/documents/{did}")
+    def delete_document(did:str):
+        return delete(store,"document",did)
+
+    @app.get("/api/deletions")
+    def pending_deletions():
+        return pending(store)
+
+    @app.post("/api/deletions/{ticket}/retry")
+    def retry_deletion(ticket:str):
+        return cleanup(store,ticket)
+
     @app.get("/api/sessions/{sid}/documents")
     def documents(sid:str):
         return store.documents(sid)
@@ -153,7 +170,7 @@ def create_app(root=None):
     @app.get("/api/jobs/{jid}/pages")
     def page_geometry(jid:str):
         result=store.result(jid)
-        path=store.artifacts(jid)/"native.json"
+        path=store.artifacts(jid,create=False)/"native.json"
         if not path.is_file() or file_hash(path)!=result["native_sha256"]:
             raise Conflict("Native artifact unavailable or identity changed")
         native=read_json(path)
@@ -177,7 +194,7 @@ def create_app(root=None):
     @app.get("/api/jobs/{jid}/artifacts/{name}")
     def artifact(jid:str,name:Literal["native.json","intelligent.json","canonical.json","transactions.csv"]):
         store.result(jid)
-        path=store.artifacts(jid)/name
+        path=store.artifacts(jid,create=False)/name
         if not path.is_file():
             raise Missing("Artifact not found")
         return FileResponse(path,filename=name,media_type="text/csv" if name.endswith(".csv") else "application/json")
