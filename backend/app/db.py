@@ -61,10 +61,20 @@ class Store:
                     id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT REFERENCES jobs(id),
                     event TEXT NOT NULL, detail_json TEXT NOT NULL, created_at TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS idx_events_job ON events(job_id,id);
+                CREATE TABLE IF NOT EXISTS document_metadata(
+                    job_id TEXT PRIMARY KEY REFERENCES jobs(id),
+                    revision_hash TEXT NOT NULL, candidates_json TEXT NOT NULL,
+                    verified_json TEXT NOT NULL DEFAULT '{}', version INTEGER NOT NULL DEFAULT 0,
+                    verified_by TEXT, updated_at TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS pending_deletions(
                     id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('session','document')),
                     payload_json TEXT NOT NULL, created_at TEXT NOT NULL, error_code TEXT);
             """)
+            # Additive migration: preserve old columns and their values for compatibility.
+            c.execute("BEGIN IMMEDIATE")
+            if "name" not in {row["name"] for row in c.execute("PRAGMA table_info(sessions)")}:
+                c.execute("ALTER TABLE sessions ADD COLUMN name TEXT NOT NULL DEFAULT ''")
+            c.execute("UPDATE sessions SET name=COALESCE(NULLIF(TRIM(supplier),''),'Session ' || substr(created_at,1,10) || ' · ' || substr(id,1,6)) WHERE name=''")
 
     @contextmanager
     def connection(self):
@@ -95,9 +105,11 @@ class Store:
 
     def create_session(self,data):
         sid=uid()
+        stamp=now()
+        name=(data.get("name") or data.get("supplier") or "").strip() or f"Session {stamp[:10]} · {sid[:6]}"
         with self.connection() as c:
-            c.execute("INSERT INTO sessions VALUES(?,?,?,?,?,?,?)",
-                      (sid,data["entity"],data["supplier"],data["currency"],data["period_start"],data["period_end"],now()))
+            c.execute("INSERT INTO sessions(id,entity,supplier,currency,period_start,period_end,created_at,name) VALUES(?,?,?,?,?,?,?,?)",
+                      (sid,*(data.get(k) or "" for k in ("entity","supplier","currency","period_start","period_end")),stamp,name))
         return self.session(sid)
 
     def sessions(self):
@@ -111,9 +123,13 @@ class Store:
     def documents(self,sid):
         self.session(sid)
         with self.connection() as c:
-            return [dict(r) for r in c.execute("""SELECT d.*,j.id job_id,j.status job_status
+            rows=[dict(r) for r in c.execute("""SELECT d.*,j.id job_id,j.status job_status,m.verified_json,m.version metadata_version
                 FROM documents d LEFT JOIN jobs j ON j.document_id=d.id
+                LEFT JOIN document_metadata m ON m.job_id=j.id
                 WHERE session_id=? ORDER BY d.created_at""",(sid,))]
+            for row in rows:
+                row["verified_metadata"]=json.loads(row.pop("verified_json") or "{}")
+            return rows
 
     def register(self,sid,did,name,digest,size):
         # Caller has finished writing a UUID-addressed original file.
@@ -201,13 +217,41 @@ class Store:
                 self.event(c,jid,"operator_recovery")
             return len(ids)
 
-    def save_result(self,jid,revision,native_hash,canonical,metrics):
+    def save_result(self,jid,revision,native_hash,canonical,metrics,metadata=None):
         with self.connection() as c:
             c.execute("INSERT OR IGNORE INTO results VALUES(?,?,?,?,?,?)",
                       (jid,revision,native_hash,dump(canonical),dump(metrics),now()))
             stored=self.one(c,"SELECT revision_hash,native_sha256 FROM results WHERE job_id=?",(jid,))
             if stored!={"revision_hash":revision,"native_sha256":native_hash}:
                 raise Conflict("Immutable result differs from prior revision")
+            if metadata is not None:
+                c.execute("INSERT OR IGNORE INTO document_metadata(job_id,revision_hash,candidates_json,updated_at) VALUES(?,?,?,?)",(jid,revision,dump(metadata),now()))
+
+    def metadata(self,jid):
+        with self.connection() as c:
+            self.one(c,"SELECT job_id FROM results WHERE job_id=?",(jid,))
+            row=c.execute("SELECT * FROM document_metadata WHERE job_id=?",(jid,)).fetchone()
+        if not row:
+            return None
+        value=dict(row)
+        value["candidates"]=json.loads(value.pop("candidates_json"))
+        value["verified"]=json.loads(value.pop("verified_json"))
+        return value
+
+    def verify_metadata(self,jid,revision,version,values,actor,candidates):
+        with self.connection() as c:
+            c.execute("BEGIN IMMEDIATE")
+            job=self.one(c,"SELECT status FROM jobs WHERE id=?",(jid,))
+            result=self.one(c,"SELECT revision_hash FROM results WHERE job_id=?",(jid,))
+            if job["status"] not in ("awaiting_review","approved") or result["revision_hash"]!=revision:
+                raise Conflict("Metadata review requires a current completed result")
+            c.execute("INSERT OR IGNORE INTO document_metadata(job_id,revision_hash,candidates_json,updated_at) VALUES(?,?,?,?)",(jid,revision,dump(candidates),now()))
+            current=self.one(c,"SELECT version,verified_json,revision_hash FROM document_metadata WHERE job_id=?",(jid,))
+            if current["version"]!=version or current["revision_hash"]!=revision:
+                raise Conflict("Metadata changed. Reload before saving.")
+            c.execute("UPDATE document_metadata SET verified_json=?,version=version+1,verified_by=?,updated_at=? WHERE job_id=?",(dump(values),actor,now(),jid))
+            self.event(c,jid,"metadata_verified",{"version":version+1,"actor":actor,"previous":json.loads(current["verified_json"]),"values":values})
+        return self.metadata(jid)
 
     def result(self,jid):
         with self.connection() as c:

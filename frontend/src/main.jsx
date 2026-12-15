@@ -4,25 +4,21 @@ import {useResource,post,request} from "./api.js";
 import {Icon} from "./icons.jsx";
 import PdfViewer from "./PdfViewer.jsx";
 import DocumentContent,{contentEvidence} from "./DocumentContent.jsx";
+import MetadataReview from "./MetadataReview.jsx";
 import {ROLES,ACTIVE,RESULT_STATES,text,label,elapsed,rowsFrom,filterRows,financialSummary} from "./model.mjs";
 import "./styles.css";
 
-const emptySession={entity:"",supplier:"",currency:"NZD",period_start:"",period_end:""};
 const statusTone=s=>["approved","validated","consistent","ok","pass"].includes(s)?"green":["failed","rejected","mismatch"].includes(s)?"red":["awaiting_review","review_required","review","unverifiable"].includes(s)?"amber":ACTIVE.has(s)?"blue":"neutral";
 function Badge({value}){return <span className={"badge "+statusTone(value)}><i/>{label(value||"not started")}</span>}
 function Metric({name,value,detail}){return <div className="metric"><span>{name}</span><strong>{value}</strong><small>{detail}</small></div>}
 function ErrorLine({error}){return error?<div className="error" role="alert"><Icon name="warning"/><span>{error}</span></div>:null}
 function Empty({title,detail,icon="file"}){return <div className="empty"><span className="empty-icon"><Icon name={icon} size={28}/></span><h3>{title}</h3><p>{detail}</p></div>}
 function SessionForm({onCreate,onClose,busy}){
-  const [form,setForm]=useState(emptySession);
-  const set=(k,v)=>setForm(x=>({...x,[k]:v}));
-  return <form className="session-form" onSubmit={e=>{e.preventDefault();onCreate(form)}}>
+  const [name,setName]=useState("");
+  return <form className="session-form" onSubmit={e=>{e.preventDefault();onCreate({name:name.trim()||null})}}>
     <div className="panel-head"><h2>New processing session</h2><button type="button" className="icon-button" onClick={onClose} aria-label="Close form"><Icon name="close"/></button></div>
-    <label>Legal entity<input required maxLength={128} value={form.entity} onChange={e=>set("entity",e.target.value)} placeholder="e.g. My company"/></label>
-    <label>Supplier<input required maxLength={128} value={form.supplier} onChange={e=>set("supplier",e.target.value)} placeholder="Supplier name"/></label>
-    <label>Currency<input required pattern="[A-Z]{3}" maxLength={3} value={form.currency} onChange={e=>set("currency",e.target.value.toUpperCase())}/></label>
-    <div className="form-grid"><label>Period start<input required type="date" value={form.period_start} onChange={e=>set("period_start",e.target.value)}/></label>
-    <label>Period end<input required type="date" min={form.period_start||undefined} value={form.period_end} onChange={e=>set("period_end",e.target.value)}/></label></div>
+    <label>Session name (optional)<input maxLength={128} value={name} onChange={e=>setName(e.target.value)} placeholder="e.g. December documents"/></label>
+    <p className="muted">Upload documents from any supplier or vendor. Document information is detected during processing and can be verified afterward. Leave the name blank to generate one automatically.</p>
     <button className="primary" disabled={busy}>Create session</button>
   </form>
 }
@@ -145,7 +141,7 @@ function App(){
     if(failures.length)throw new Error(failures.join(" | "));
   })}
   function removeSession(s){
-    if(!window.confirm("Permanently delete session \""+s.supplier+"\"? This removes ALL its registered PDFs, extraction files, review history and saved session memory from Studio storage. This cannot be undone. Your original files outside Studio are kept."))return;
+    if(!window.confirm("Permanently delete session \""+s.name+"\"? This removes ALL its registered PDFs, extraction files, review history and saved session memory from Studio storage. This cannot be undone. Your original files outside Studio are kept."))return;
     return action(async()=>{
       const response=await request("/api/sessions/"+s.id,{method:"DELETE"});
       setRemovedSessions(v=>[...v,s.id]);
@@ -184,7 +180,7 @@ function App(){
       <div className="side-divider"/>
       <div className="workspace-label">PROCESSING SESSIONS</div>
       <button className="side-add" disabled={busy} onClick={()=>setNewSession(v=>!v)}><Icon name="plus"/>New session</button>
-      <div className="session-list">{visibleSessions.map(s=><div key={s.id} className={"session-entry "+(sid===s.id?"selected":"")}><button disabled={busy} className="session-item" onClick={()=>chooseSession(s.id)}><span className="session-avatar">{s.supplier.slice(0,2).toUpperCase()}</span><span><strong>{s.supplier}</strong><small>{s.currency} · {s.period_start}</small></span></button><button className="session-delete" disabled={busy||(sid===s.id&&pending>0)} onClick={()=>removeSession(s)} title="Delete session and stored files" aria-label={"Delete session "+s.supplier}><Icon name="trash" size={16}/></button></div>)}</div>
+      <div className="session-list">{visibleSessions.map(s=><div key={s.id} className={"session-entry "+(sid===s.id?"selected":"")}><button disabled={busy} className="session-item" onClick={()=>chooseSession(s.id)}><span className="session-avatar">{s.name.slice(0,2).toUpperCase()}</span><span><strong>{s.name}</strong><small>Multi-vendor · {s.created_at.slice(0,10)}</small></span></button><button className="session-delete" disabled={busy||(sid===s.id&&pending>0)} onClick={()=>removeSession(s)} title="Delete session and stored files" aria-label={"Delete session "+s.name}><Icon name="trash" size={16}/></button></div>)}</div>
       <div className="sidebar-bottom"><span className={"connection-dot "+(health.data&&!health.error?"online":"")}/><div><strong>{health.data&&!health.error?"Local API connected":"API unavailable"}</strong><small>SQLite · LangGraph · CPU</small></div></div>
     </aside>
     <main className="main">
@@ -195,13 +191,13 @@ function App(){
         {notice&&<div className="success-notice" role="status"><Icon name="check"/>{notice}</div>}
         {(deletions.data||[]).map(ticket=><div className="notice pending-cleanup" key={ticket.id}><Icon name="warning"/><span>Pending {ticket.kind} cleanup. Close open PDF or artifact files and retry. {ticket.error_code||""}</span><button className="secondary" disabled={busy} onClick={()=>retryCleanup(ticket)}>Retry cleanup</button></div>)}
         {newSession&&<SessionForm busy={busy} onCreate={createSession} onClose={()=>setNewSession(false)}/>}
-        {!sid?<section className="panel"><Empty title="Start your first session" detail="Create a supplier session, then upload a PDF to begin processing." icon="folder"/><div className="center"><button className="primary" onClick={()=>setNewSession(true)}><Icon name="plus"/>Create session</button></div></section>:<>
-        <div className="session-heading"><div><h2>{session?.supplier||"Processing session"}</h2><p>{session?.entity||"—"} · {session?.currency||"—"} · {session?.period_start||"—"} to {session?.period_end||"—"}</p></div><span className="pill">Local single-user workspace</span></div>
+        {!sid?<section className="panel"><Empty title="Start your first session" detail="Create a workspace, then upload PDFs from any supplier." icon="folder"/><div className="center"><button className="primary" onClick={()=>setNewSession(true)}><Icon name="plus"/>Create session</button></div></section>:<>
+        <div className="session-heading"><div><h2>{session?.name||"Processing session"}</h2><p>Multi-vendor workspace · Document-level currency, supplier and dates</p></div><span className="pill">Local single-user workspace</span></div>
         <div className="metric-grid"><Metric name="Registered files" value={docs.data?visibleDocs.length:"—"} detail="Current session"/><Metric name="Queued / running" value={pending} detail="Worker jobs"/><Metric name="Awaiting review" value={review} detail="Human verification"/><Metric name="Approved" value={docs.data?visibleDocs.filter(d=>d.job_status==="approved").length:"—"} detail="Recorded decisions"/></div>
         <section className="panel registry"><div className="panel-head"><div><h2>Document registry</h2><small>Register PDFs and run the existing CPU pipeline</small></div><span className="pill">PDF · max 100 MiB each</span></div>
           <div className="upload-row"><label className="file-picker"><Icon name="upload"/><span>{files.length?files.length+" PDF(s) selected":"Choose PDF files"}</span><input key={sid+":"+files.length} type="file" accept=".pdf,application/pdf" multiple disabled={busy} onChange={e=>setFiles(Array.from(e.target.files||[]))}/></label><label className="mode-label">Processing mode<select value={mode} disabled={busy} onChange={e=>setMode(e.target.value)}><option value="rules">Rules · fast</option><option value="hybrid">Hybrid · local Qwen</option></select></label><button className="primary" disabled={busy||!files.length} onClick={upload}><Icon name="upload"/>{busy?"Working…":"Upload & process"}</button></div>
           {files.length>0&&<small className="selected-files">{files.map(f=>f.name).join(" · ")}</small>}
-          <div className="registry-list">{visibleDocs.length===0?<p className="muted registry-empty">No documents registered yet.</p>:visibleDocs.map(d=><div key={d.id} className={"document-entry "+(did===d.id?"active-doc":"")}><button disabled={busy} onClick={()=>{setSelected(null);setPage(1);setDid(d.id)}} className="document-row"><span className="document-icon"><Icon name="file" size={22}/></span><span className="document-name"><strong>{d.name}</strong><small>{(d.size/1024/1024).toFixed(2)} MB · {d.sha256.slice(0,12)}…</small></span><Badge value={d.job_status}/><Icon name="right"/></button><button className="document-delete" disabled={busy||ACTIVE.has(d.job_status)} onClick={()=>removeDocument(d)} title={ACTIVE.has(d.job_status)?"Wait until processing completes":"Delete document and stored files"} aria-label={"Delete document "+d.name}><Icon name="trash" size={17}/></button></div>)}</div>
+          <div className="registry-list">{visibleDocs.length===0?<p className="muted registry-empty">No documents registered yet.</p>:visibleDocs.map(d=><div key={d.id} className={"document-entry "+(did===d.id?"active-doc":"")}><button disabled={busy} onClick={()=>{setSelected(null);setPage(1);setDid(d.id)}} className="document-row"><span className="document-icon"><Icon name="file" size={22}/></span><span className="document-name"><strong>{d.name}</strong><small>{(d.size/1024/1024).toFixed(2)} MB · {d.verified_metadata?.supplier||"Vendor not verified"}{d.verified_metadata?.currency?" · "+d.verified_metadata.currency:""}</small></span><Badge value={d.job_status}/><Icon name="right"/></button><button className="document-delete" disabled={busy||ACTIVE.has(d.job_status)} onClick={()=>removeDocument(d)} title={ACTIVE.has(d.job_status)?"Wait until processing completes":"Delete document and stored files"} aria-label={"Delete document "+d.name}><Icon name="trash" size={17}/></button></div>)}</div>
         </section>
         {doc&&<section className="review-header"><div><span className="eyebrow">DOCUMENT REVIEW</span><h2>{doc.name}</h2><div className="button-row"><Badge value={jobStatus}/><span className="muted">Stage: {label(job.data?.stage||"registered")}</span></div></div>
           <div className="button-row">{!jid&&<button className="primary" disabled={busy} onClick={()=>action(async()=>{await post("/api/jobs",{document_id:doc.id,mode});docs.refresh()})}>Start processing</button>}
@@ -214,9 +210,10 @@ function App(){
           <PdfViewer key={doc.id} documentId={doc.id} pages={geometry.data?.pages||[]} rows={rows} documentEvidence={tab==="document"?wholeEvidence:null} page={page} setPage={setPage} selected={selected} onSelect={selectField}/>
           <section className="panel results-panel">
             <div className="panel-head"><div><h2>Extraction results</h2><small>Whole document, financial transactions and source evidence</small></div>{canonical&&<Badge value={canonical.status}/>}</div>
-            <div className="tabs" role="tablist" aria-label="Result views">{[["document","Document"],["transactions","Transactions"],["quality","Quality"],["json","JSON"],["activity","Activity"],["approval","Approval"]].map(([k,v])=><button key={k} role="tab" aria-selected={tab===k} className={tab===k?"active":""} onClick={()=>{setSelected(null);setTab(k)}}>{v}</button>)}</div>
+            <div className="tabs" role="tablist" aria-label="Result views">{[["document","Document"],["metadata","Document info"],["transactions","Transactions"],["quality","Quality"],["json","JSON"],["activity","Activity"],["approval","Approval"]].map(([k,v])=><button key={k} role="tab" aria-selected={tab===k} className={tab===k?"active":""} onClick={()=>{setSelected(null);setTab(k)}}>{v}</button>)}</div>
             {tab==="activity"?<Activity events={events.data} error={events.error}/>:!canonical?<><ErrorLine error={result.error}/><Empty title={ACTIVE.has(jobStatus)?"Processing document":"Results not available"} detail="The extracted data will appear after the worker saves its result."/></>:
               tab==="document"?<DocumentContent key={jid} content={pageContent.data} jobId={jid} error={pageContent.error} loading={pageContent.loading} onSelect={selectField} onPage={setPage} pageCount={geometry.data?.pages?.length||result.data?.metrics?.parsed_pages||1}/>:
+              tab==="metadata"?<MetadataReview key={jid} jobId={jid} jobStatus={jobStatus} onSaved={()=>docs.refresh()}/>:
               tab==="transactions"?<Transactions rows={rows} selected={selected} onSelect={selectField} page={page}/>:
               tab==="quality"?<Quality canonical={canonical}/>:
               tab==="json"?<JsonView key={jid} jobId={jid} canonical={canonical}/>:
@@ -226,7 +223,7 @@ function App(){
         </div>}
         </>}
       </div>
-      <footer className="main-footer">OCRia Studio v3.1.2 · Data stays on this machine · Financial consolidation and external reconciliation are not yet implemented.</footer>
+      <footer className="main-footer">OCRia Studio v3.1.3 · Data stays on this machine · Financial consolidation and external reconciliation are not yet implemented.</footer>
     </main>
   </div>
 }

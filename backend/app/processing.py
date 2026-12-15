@@ -10,14 +10,14 @@ from .db import dump
 from intelligence.exports import export_csv
 
 
-def configuration(store,session_id,mode="rules"):
+def configuration(store,session_id,mode="rules",document_id=None):
     cfg=read_json(ROOT/"config.json")
     profiles=cfg.pop("profiles")
     cfg.update(profiles["studio_full"])
     cfg["studio_profile"]="studio_full"
     cfg["extract_blocks"]=True
     cfg["agent"]={**DEFAULTS,**cfg.get("agent",{}),"enabled":True,"mode":mode,
-                  "memory_db":str(store.memory),"scope":session_id}
+                  "memory_db":str(store.memory),"scope":document_id or session_id}
     return cfg
 
 
@@ -110,7 +110,10 @@ class Processing:
         job=self.store.job(jid)
         cfg=json.loads(job["config_json"])
         native=read_json(out/"native.json")
+        # Even older queued configurations must not share memory across vendors.
+        cfg["agent"]["scope"]=job["document_id"]
         result=analyze(native,cfg["agent"])
+        from .metadata import extract as extract_metadata
         canonical=result["canonical"]
         revision=hashlib.sha256(dump(canonical).encode("utf-8")).hexdigest()
         write_json(out/"intelligent.json",result)
@@ -118,5 +121,5 @@ class Processing:
         export_csv(out/"transactions.csv",canonical)
         self.store.save_result(jid,revision,meta["native_sha256"],canonical,
                                {"ocr_seconds":meta["ocr_seconds"],"agent_seconds":result["agent_seconds"],
-                                "parsed_pages":len(native["pages"]),"ai_status":result["ai"]["status"]})
+                                "parsed_pages":len(native["pages"]),"ai_status":result["ai"]["status"]},metadata=extract_metadata(native,canonical))
         return revision

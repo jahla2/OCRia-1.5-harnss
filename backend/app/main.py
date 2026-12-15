@@ -17,15 +17,30 @@ from .processing import configuration
 from .policy import approval_blockers
 from .document_content import native_for,document_page,image_file
 from .deletion import delete,cleanup,pending
+from .metadata import extract as extract_metadata,FIELDS
 
 MAX_UPLOAD=100*1024*1024
 
 class SessionInput(BaseModel):
-    entity:str=Field(min_length=1,max_length=128)
-    supplier:str=Field(min_length=1,max_length=128)
-    currency:str=Field(pattern=r"^[A-Z]{3}$")
-    period_start:date
-    period_end:date
+    name:str|None=Field(default=None,max_length=128)
+    # Backward-compatible optional session hints, never used as verified document metadata.
+    entity:str|None=Field(default=None,max_length=128)
+    supplier:str|None=Field(default=None,max_length=128)
+    currency:str|None=Field(default=None,pattern=r"^[A-Z]{3}$")
+    period_start:date|None=None
+    period_end:date|None=None
+
+class MetadataInput(BaseModel):
+    revision_hash:str=Field(pattern=r"^[a-f0-9]{64}$")
+    version:int=Field(ge=0)
+    actor:str=Field(min_length=1,max_length=128)
+    confirmed:bool
+    supplier:str|None=Field(default=None,max_length=180)
+    customer:str|None=Field(default=None,max_length=180)
+    currency:str|None=Field(default=None,pattern=r"^[A-Z]{3}$")
+    document_date:date|None=None
+    period_start:date|None=None
+    period_end:date|None=None
 
 class JobInput(BaseModel):
     document_id:str
@@ -77,8 +92,8 @@ def create_app(root=None):
         return {"status":"ok","database":"sqlite","mode":"local","worker":"separate_process"}
 
     @app.post("/api/sessions",status_code=201)
-    def session(body:SessionInput):
-        if body.period_end<body.period_start or not body.entity.strip() or not body.supplier.strip():
+    def session(body:SessionInput=SessionInput()):
+        if body.period_start and body.period_end and body.period_end<body.period_start:
             raise HTTPException(422,"Invalid session")
         return store.create_session(body.model_dump(mode="json"))
 
@@ -148,7 +163,7 @@ def create_app(root=None):
     @app.post("/api/jobs",status_code=202)
     def enqueue(body:JobInput):
         doc=store.document(body.document_id)
-        return store.enqueue(doc["id"],configuration(store,doc["session_id"],body.mode))
+        return store.enqueue(doc["id"],configuration(store,doc["session_id"],body.mode,document_id=doc["id"]))
 
     @app.get("/api/jobs/{jid}")
     def job(jid:str):
@@ -166,6 +181,31 @@ def create_app(root=None):
     def results(jid:str):
         r=store.result(jid)
         return {**r,"approval_blockers":approval_blockers(r["canonical"]),"decision":store.decision(jid)}
+
+    def metadata_view(jid):
+        stored=store.metadata(jid)
+        if stored is not None:
+            return stored
+        # Legacy results are inspected without rerunning OCR or modifying the original revision.
+        result=store.result(jid)
+        native,folder=native_for(store,jid)
+        return {"job_id":jid,"revision_hash":result["revision_hash"],"candidates":extract_metadata(native,result["canonical"]),
+                "verified":{},"version":0,"verified_by":None,"updated_at":None}
+
+    @app.get("/api/jobs/{jid}/metadata")
+    def metadata(jid:str):
+        return metadata_view(jid)
+
+    @app.put("/api/jobs/{jid}/metadata")
+    def verify_metadata(jid:str,body:MetadataInput):
+        if not body.confirmed or not body.actor.strip():
+            raise HTTPException(422,"Explicit metadata verification and reviewer name required")
+        if body.period_start and body.period_end and body.period_end<body.period_start:
+            raise HTTPException(422,"Period end must not precede period start")
+        values={k:(v.strip() if isinstance(v,str) else v) for k,v in body.model_dump(mode="json").items() if k in FIELDS and v is not None}
+        values={k:v for k,v in values.items() if v}
+        current=metadata_view(jid)
+        return store.verify_metadata(jid,body.revision_hash,body.version,values,body.actor.strip(),current["candidates"])
 
     @app.get("/api/jobs/{jid}/pages")
     def page_geometry(jid:str):

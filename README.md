@@ -105,3 +105,7 @@ See [V2.1.md](V2.1.md) for evidence-level geometry, transaction completeness, re
 ## Session and document deletion
 
 [Delete Studio records and stored files safely](docs/V3.1.2_DELETE.md).
+
+## Multi-vendor workspaces
+
+[Optional session names and document-level metadata](docs/V3.1.3_WORKSPACES.md).

@@ -75,7 +75,7 @@ def prepare(store,kind,identifier):
                   (ticket,kind,dump(payload),now()))
         # Explicit child-first removal supports existing databases without FK cascades.
         for jid in jobs:
-            for table in ("events","decisions","results"):
+            for table in ("events","decisions","document_metadata","results"):
                 c.execute(f"DELETE FROM {table} WHERE job_id=?",(jid,))
             c.execute("DELETE FROM jobs WHERE id=?",(jid,))
         for did in documents:
@@ -105,15 +105,17 @@ def cleanup(store,ticket):
                 with SqliteSaver.from_conn_string(str(store.checkpoints)) as saver:
                     for jid in payload["job_ids"]:
                         saver.delete_thread(jid)
-            # Memory is session-scoped and may be shared by multiple documents.
-            # Delete only on session removal; preserve it for document removal.
+            # New memory is per-document; legacy session memory is removed only with its session.
             sid=payload["session_id"]
-            if entry["kind"]=="session" and sid and store.memory.exists():
+            scopes=list(payload["document_ids"])
+            if entry["kind"]=="session" and sid:
+                scopes.append(sid)
+            if scopes and store.memory.exists():
                 with closing(sqlite3.connect(store.memory,timeout=5)) as memory, memory:
                     tables={r[0] for r in memory.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                     for table in ("approved_layouts","approved_schemas"):
                         if table in tables:
-                            memory.execute(f"DELETE FROM {table} WHERE scope=?",(sid,))
+                            memory.executemany(f"DELETE FROM {table} WHERE scope=?",[(scope,) for scope in scopes])
         except Exception as exc:
             c.execute("UPDATE pending_deletions SET error_code=? WHERE id=?",(type(exc).__name__,ticket))
             return {"status":"cleanup_pending","cleanup_id":ticket,"error_code":type(exc).__name__,
