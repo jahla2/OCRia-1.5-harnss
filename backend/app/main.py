@@ -55,7 +55,7 @@ class DecisionInput(BaseModel):
 
 def create_app(root=None):
     store=Store(root or Path(os.environ.get("OCRIA_STORAGE",str(ROOT/"storage"))))
-    app=FastAPI(title="OCRia Intelligence Studio",version="3.0.0")
+    app=FastAPI(title="OCRia Intelligence Studio",version="3.1.3")
     app.state.store=store
     app.add_middleware(TrustedHostMiddleware,allowed_hosts=["127.0.0.1","localhost"])
 

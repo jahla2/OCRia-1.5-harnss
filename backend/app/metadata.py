@@ -51,7 +51,11 @@ def extract(native,canonical):
     for page in native.get("pages",[]):
         n=page.get("page")
         # Page lines plus individual items cover labels even when layout blocks omit them.
-        sources=[(line,{"page":n,"line_index":i,"kind":"page_text"}) for i,line in enumerate(str(page.get("text") or "").splitlines())]
+        lines=str(page.get("text") or "").splitlines()
+        sources=[(line,{"page":n,"line_index":i,"kind":"page_text"}) for i,line in enumerate(lines)]
+        for i in range(len(lines)-1):
+            if re.fullmatch(r"(?:as at|as of|statement date|invoice date|document date|issued date|date issued)\s*:?",clean(lines[i]),re.I) and re.fullmatch(DATE,clean(lines[i+1]),re.I):
+                sources.append((clean(lines[i])+" "+clean(lines[i+1]),{"page":n,"line_indices":[i,i+1],"kind":"page_text_pair"}))
         sources.extend((item.get("text",""),{"page":n,"text_item_index":i,"kind":"text_item"}) for i,item in enumerate(page.get("text_items") or []) if isinstance(item,dict))
         for line,source in sources:
             line=clean(line)

@@ -213,6 +213,42 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(folder.exists())
         self.assertEqual(self.client.get("/api/deletions").json(),[])
 
+    def test_optional_session_name_and_multiple_vendors(self):
+        unnamed=self.client.post("/api/sessions",json={})
+        self.assertEqual(unnamed.status_code,201)
+        self.assertTrue(unnamed.json()["name"].startswith("Session "))
+        self.assertEqual(unnamed.json()["currency"],"")
+        named=self.client.post("/api/sessions",json={"name":"Mixed batch"})
+        self.assertEqual(named.status_code,201)
+        sid=named.json()["id"]
+        records=[]
+        from backend.app.metadata import extract
+        for i,(vendor,currency) in enumerate((("Alpha Ltd","NZD"),("Beta Ltd","USD"))):
+            d=self.client.post(f"/api/sessions/{sid}/documents",files={"file":(f"{i}.pdf",f"%PDF-1.4\n{i}".encode(),"application/pdf")}).json()
+            j=self.client.post("/api/jobs",json={"document_id":d["id"]}).json()
+            import json
+            self.assertEqual(json.loads(j["config_json"])["agent"]["scope"],d["id"])
+            candidate=extract({"pages":[{"page":1,"text":f"Supplier: {vendor}\nCurrency: {currency}"}]},{"classification":{"type":"statement"}})
+            self.store.save_result(j["id"],"a"*64,"b"*64,{"classification":{"type":"statement"}},{},metadata=candidate)
+            with self.store.connection() as c:
+                c.execute("UPDATE jobs SET status='awaiting_review' WHERE id=?",(j["id"],))
+            url=f"/api/jobs/{j['id']}/metadata"
+            result=self.client.get(url).json()
+            self.assertEqual(result["candidates"]["fields"]["supplier"][0]["value"],vendor)
+            self.assertEqual(result["verified"],{})
+            body={"revision_hash":"a"*64,"version":0,"actor":"Reviewer","confirmed":True,"supplier":vendor,"currency":currency}
+            saved=self.client.put(url,json=body)
+            self.assertEqual(saved.status_code,200)
+            self.assertEqual(saved.json()["verified"]["currency"],currency)
+            self.assertEqual(self.client.put(url,json=body).status_code,409)
+            records.append((d,j))
+        docs=self.client.get(f"/api/sessions/{sid}/documents").json()
+        self.assertEqual({x["verified_metadata"]["supplier"] for x in docs},{"Alpha Ltd","Beta Ltd"})
+        self.assertEqual({x["verified_metadata"]["currency"] for x in docs},{"NZD","USD"})
+        self.assertEqual(self.client.delete(f"/api/documents/{records[0][0]['id']}").json()["status"],"deleted")
+        self.assertEqual(self.client.get(f"/api/jobs/{records[0][1]['id']}/metadata").status_code,404)
+        self.assertEqual(len(self.client.get(f"/api/sessions/{sid}/documents").json()),1)
+
     def test_hard_approval_blocker(self):
         from backend.app.policy import approval_blockers
         self.assertIn("unsupported_statement",approval_blockers({"classification":{"type":"invoice"}}))
