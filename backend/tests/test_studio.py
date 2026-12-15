@@ -199,6 +199,20 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(folder.exists())
         self.assertEqual(self.client.get("/api/deletions").json(),[])
 
+    def test_session_absorbs_pending_document_cleanup(self):
+        from unittest.mock import patch
+        self.assertEqual(self.run_worker(FakeProcessing(self.store))["status"],"awaiting_review")
+        folder=self.store.original(self.did).parent
+        with patch("backend.app.deletion.shutil.rmtree",side_effect=PermissionError("locked")):
+            result=self.client.delete(f"/api/documents/{self.did}").json()
+        self.assertEqual(result["status"],"cleanup_pending")
+        self.assertTrue(folder.exists())
+        response=self.client.delete(f"/api/sessions/{self.sid}")
+        self.assertEqual(response.json()["status"],"deleted")
+        self.assertEqual(response.json()["documents_deleted"],1)
+        self.assertFalse(folder.exists())
+        self.assertEqual(self.client.get("/api/deletions").json(),[])
+
     def test_hard_approval_blocker(self):
         from backend.app.policy import approval_blockers
         self.assertIn("unsupported_statement",approval_blockers({"classification":{"type":"invoice"}}))

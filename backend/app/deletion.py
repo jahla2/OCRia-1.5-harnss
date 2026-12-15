@@ -43,9 +43,10 @@ def prepare(store,kind,identifier):
         c.execute("BEGIN IMMEDIATE")
         if kind=="session":
             store.one(c,"SELECT id FROM sessions WHERE id=?",(identifier,))
+            scope=identifier
             documents=[r["id"] for r in c.execute("SELECT id FROM documents WHERE session_id=?",(identifier,))]
         elif kind=="document":
-            store.one(c,"SELECT id FROM documents WHERE id=?",(identifier,))
+            scope=store.one(c,"SELECT session_id FROM documents WHERE id=?",(identifier,))["session_id"]
             documents=[identifier]
         else:
             raise ValueError("Unsupported deletion kind")
@@ -57,8 +58,19 @@ def prepare(store,kind,identifier):
                 if job["status"] in ("queued","running"):
                     raise Conflict("Cannot delete while a job is queued or running. Wait for it to finish processing.")
                 jobs.append(checked_id(job["id"]))
+        # Absorb any older failed document cleanup from this same session.
+        # A successful session deletion must not leave one of its former files behind.
+        if kind=="session":
+            for entry in c.execute("SELECT id,payload_json FROM pending_deletions WHERE kind='document'").fetchall():
+                previous=json.loads(entry["payload_json"])
+                if previous.get("session_id")==scope:
+                    documents.extend(checked_id(v) for v in previous["document_ids"])
+                    jobs.extend(checked_id(v) for v in previous["job_ids"])
+                    c.execute("DELETE FROM pending_deletions WHERE id=?",(entry["id"],))
+        documents=list(dict.fromkeys(documents))
+        jobs=list(dict.fromkeys(jobs))
         ticket=uid()
-        payload={"document_ids":documents,"job_ids":jobs,"session_id":identifier if kind=="session" else None}
+        payload={"document_ids":documents,"job_ids":jobs,"session_id":scope}
         c.execute("INSERT INTO pending_deletions(id,kind,payload_json,created_at) VALUES(?,?,?,?)",
                   (ticket,kind,dump(payload),now()))
         # Explicit child-first removal supports existing databases without FK cascades.
@@ -96,7 +108,7 @@ def cleanup(store,ticket):
             # Memory is session-scoped and may be shared by multiple documents.
             # Delete only on session removal; preserve it for document removal.
             sid=payload["session_id"]
-            if sid and store.memory.exists():
+            if entry["kind"]=="session" and sid and store.memory.exists():
                 with closing(sqlite3.connect(store.memory,timeout=5)) as memory, memory:
                     tables={r[0] for r in memory.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                     for table in ("approved_layouts","approved_schemas"):
