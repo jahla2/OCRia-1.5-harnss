@@ -39,6 +39,8 @@ def iso(value):
 def extract(native,canonical):
     result={k:[] for k in FIELDS}
     result["unassigned_parties"]=[]
+    header_parties=[]
+    remittance_parties=[]
     seen=defaultdict(set)
     def add(field,value,page,quote,source,rule):
         if not value or len(value)>180:
@@ -57,6 +59,31 @@ def extract(native,canonical):
             if re.fullmatch(r"(?:as at|as of|statement date|invoice date|document date|issued date|date issued)\s*:?",clean(lines[i]),re.I) and re.fullmatch(DATE,clean(lines[i+1]),re.I):
                 sources.append((clean(lines[i])+" "+clean(lines[i+1]),{"page":n,"line_indices":[i,i+1],"kind":"page_text_pair"}))
         sources.extend((item.get("text",""),{"page":n,"text_item_index":i,"kind":"text_item"}) for i,item in enumerate(page.get("text_items") or []) if isinstance(item,dict))
+        # Preserve actual column gaps before normalization.
+        segments=[]
+        for line,src in sources:
+            if not isinstance(line,str):
+                continue
+            for part in re.split(r"\n|\t+| {2,}",line):
+                if part.strip() and part!=line:
+                    segments.append((part,src))
+        sources.extend(segments)
+        # Match separate date-label/date items on the same horizontal anchor.
+        positioned=[]
+        for i,item in enumerate(page.get("text_items") or []):
+            if not isinstance(item,dict):
+                continue
+            try:
+                positioned.append((i,clean(item.get("text")),float(item["x"]),float(item["y"]),float(item["height"])))
+            except (KeyError,ValueError,TypeError):
+                continue
+        for i,t,x,y,h in positioned:
+            if not re.fullmatch(r"(?:as at|as of|statement date|invoice date|document date|issued date|date issued)\s*:?",t,re.I):
+                continue
+            matches=[(j,v) for j,v,x2,y2,h2 in positioned if 0<y2-y<=max(25,h*3) and abs(x2-x)<=12 and iso(v)]
+            if len(matches)==1:
+                j,v=matches[0]
+                sources.append((t+" "+v,{"page":n,"text_item_indices":[i,j],"kind":"spatial_date_pair"}))
         for line,source in sources:
             line=clean(line)
             if not line or len(line)>400:
@@ -65,8 +92,19 @@ def extract(native,canonical):
             if m:
                 role="supplier" if m[1].casefold() in ("supplier","vendor","seller","issued by","from") else "customer"
                 add(role,m[2],n,line,source,"explicit_party_label")
-            elif n==1 and source.get("kind")=="page_text" and source["line_index"]<45 and len(line)<120 and SUFFIX.search(line):
+            elif n==1 and len(line)<120 and SUFFIX.search(line):
                 add("unassigned_parties",line,n,line,source,"company_name_without_verified_role")
+                if source.get("kind")=="text_item":
+                    item=page["text_items"][source["text_item_index"]]
+                    y=item.get("y")
+                    height=page.get("height")
+                    if isinstance(y,(int,float)) and isinstance(height,(int,float)) and y<height*.4:
+                        header_parties.append((line,n,source))
+            if source.get("kind")=="page_text":
+                j=source["line_index"]
+                m_to=re.fullmatch(r"To\s*:\s*(.+)",line,re.I)
+                if m_to and SUFFIX.search(m_to[1]) and any("payment advice" in clean(v).casefold() for v in lines[:j]):
+                    remittance_parties.append((m_to[1],n,source))
             # Explicit currency label or financial heading; no inference from $ or country.
             if re.search(r"\b(?:currency|balance|total|amount|payment|invoice|due)\b",line,re.I):
                 for code in re.findall(r"\b(?:"+CODES+r")\b",line):
@@ -80,6 +118,17 @@ def extract(native,canonical):
             m=DOC_DATE.fullmatch(line)
             if m:
                 add("document_date",iso(m[1]),n,line,source,"explicit_document_date")
+    # Explicit remittance recipient that also appears in the header.
+    # The other unique header company is only a candidate, not a verified role.
+    header={v.casefold():(v,n,s) for v,n,s in header_parties}
+    payees={v.casefold():(v,n,s) for v,n,s in remittance_parties if v.casefold() in header}
+    if len(payees)==1:
+        key,(v,n,s)=next(iter(payees.items()))
+        add("supplier",v,n,"To: "+v,s,"remittance_recipient_matches_header")
+        others=[x for k,x in header.items() if k!=key]
+        if len(others)==1 and not result["customer"]:
+            v,n,s=others[0]
+            add("customer",v,n,v,s,"other_header_company_candidate")
     dates=[]
     for statement in canonical.get("statements",[]):
         for row in statement.get("rows",[]):
@@ -88,4 +137,4 @@ def extract(native,canonical):
                 dates.append(value)
     return {"fields":result,"document_type":canonical.get("classification",{}).get("type","unknown"),
             "observed_transaction_dates":{"earliest":min(dates),"latest":max(dates),"parseable_count":len(dates)} if dates else None,
-            "status":"unverified","version":1}
+            "status":"unverified","version":2}

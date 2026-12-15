@@ -18,6 +18,7 @@ from .policy import approval_blockers
 from .document_content import native_for,document_page,image_file
 from .deletion import delete,cleanup,pending
 from .metadata import extract as extract_metadata,FIELDS
+from .source_tables import source_tables
 
 MAX_UPLOAD=100*1024*1024
 
@@ -185,6 +186,10 @@ def create_app(root=None):
     def metadata_view(jid):
         stored=store.metadata(jid)
         if stored is not None:
+            if stored["candidates"].get("version",0)<2:
+                result=store.result(jid)
+                native,_=native_for(store,jid)
+                stored["candidates"]=extract_metadata(native,result["canonical"])
             return stored
         # Legacy results are inspected without rerunning OCR or modifying the original revision.
         result=store.result(jid)
@@ -206,6 +211,11 @@ def create_app(root=None):
         values={k:v for k,v in values.items() if v}
         current=metadata_view(jid)
         return store.verify_metadata(jid,body.revision_hash,body.version,values,body.actor.strip(),current["candidates"])
+
+    @app.get("/api/jobs/{jid}/source-tables")
+    def original_tables(jid:str):
+        native,_=native_for(store,jid)
+        return source_tables(native)
 
     @app.get("/api/jobs/{jid}/pages")
     def page_geometry(jid:str):
