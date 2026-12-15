@@ -93,3 +93,7 @@ See [V2.1.md](V2.1.md) for evidence-level geometry, transaction completeness, re
 ## V3.0 Studio foundation
 
 [Local FastAPI + LangGraph + SQLite setup](docs/V3_STUDIO.md). Existing harness stays supported. Install requirements-studio.txt for the optional backend.
+
+## React Studio UI
+
+[Run the React + PDF.js review studio](docs/V3.1_REACT.md) using the existing local FastAPI, LangGraph worker and SQLite storage.

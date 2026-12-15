@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Literal
 from fastapi import FastAPI,File,UploadFile,HTTPException,Request
 from fastapi.responses import FileResponse,JSONResponse
+from fastapi.staticfiles import StaticFiles
+from harness import read_json,file_hash
 from pydantic import BaseModel,Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .db import ROOT,Store,Conflict,Missing,uid
@@ -146,6 +148,15 @@ def create_app(root=None):
         r=store.result(jid)
         return {**r,"approval_blockers":approval_blockers(r["canonical"]),"decision":store.decision(jid)}
 
+    @app.get("/api/jobs/{jid}/pages")
+    def page_geometry(jid:str):
+        result=store.result(jid)
+        path=store.artifacts(jid)/"native.json"
+        if not path.is_file() or file_hash(path)!=result["native_sha256"]:
+            raise Conflict("Native artifact unavailable or identity changed")
+        native=read_json(path)
+        return {"coordinate_space":"top-left PDF points","pages":[{"page":p["page"],"width":p.get("width"),"height":p.get("height")} for p in native["pages"]]}
+
     @app.get("/api/jobs/{jid}/artifacts/{name}")
     def artifact(jid:str,name:Literal["native.json","intelligent.json","canonical.json","transactions.csv"]):
         store.result(jid)
@@ -160,6 +171,14 @@ def create_app(root=None):
             raise HTTPException(422,"Actor and reason required")
         return store.decide(jid,body.model_dump())
 
+    # Same-origin local React build. Mount after all API routes so they retain precedence.
+    frontend=ROOT/"frontend"/"dist"
+    if (frontend/"index.html").is_file():
+        app.mount("/",StaticFiles(directory=frontend,html=True),name="studio")
+    else:
+        @app.get("/",include_in_schema=False)
+        def frontend_missing():
+            return {"status":"frontend_not_built","instructions":"cd frontend; npm install; npm run build; restart FastAPI"}
     return app
 
 app=create_app()

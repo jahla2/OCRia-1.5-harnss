@@ -58,3 +58,6 @@ Official reference:
 - https://pypi.org/project/langgraph-checkpoint-sqlite/
 
 Test status: added synthetic API/checkpoint tests; local execution and latency verification are required. Dependencies are selected for Python 3.12 and must be installed/verified in the user's environment.
+
+
+Update: [V3.1 React UI](V3.1_REACT.md) now supplies the review frontend (read-only extracted fields plus approval/rejection). React replaces the earlier proposed Angular frontend. Other limitations still apply.

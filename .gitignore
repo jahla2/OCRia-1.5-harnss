@@ -32,3 +32,8 @@ transactions.csv
 storage/
 *.db
 *.db-*
+
+# React build and local dependencies
+frontend/node_modules/
+frontend/dist/
+frontend/public/pdf-assets/
