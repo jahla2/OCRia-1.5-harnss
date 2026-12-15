@@ -3,6 +3,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from contextlib import closing
 from backend.app.db import Store
 from backend.app.metadata import extract,iso
 
@@ -11,7 +12,7 @@ class WorkspaceTests(unittest.TestCase):
     def test_additive_migration_preserves_legacy_rows(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
-            with sqlite3.connect(root/"studio.sqlite3") as c:
+            with closing(sqlite3.connect(root/"studio.sqlite3")) as c, c:
                 c.executescript("""
                     CREATE TABLE sessions(id TEXT PRIMARY KEY,entity TEXT NOT NULL,supplier TEXT NOT NULL,
                     currency TEXT NOT NULL,period_start TEXT NOT NULL,period_end TEXT NOT NULL,created_at TEXT NOT NULL);
