@@ -19,6 +19,7 @@ def main():
         print("Recovered jobs:",store.recover_stopped_worker(),flush=True)
         graph=compile_graph(store,Processing(store),saver)
         print("OCRia local worker ready",flush=True)
+        failed_backfill=set()
         try:
             while True:
                 job=store.claim()
@@ -26,7 +27,17 @@ def main():
                     result=run_claimed(graph,store,job)
                     print(job["id"],result["status"],result.get("error_code") or "",flush=True)
                 elif not args.once:
-                    time.sleep(.5)
+                    from .agent_service import pending_automatic,execute
+                    jid=pending_automatic(store,failed_backfill)
+                    if jid:
+                        try:
+                            execute(store,jid,kind="automatic")
+                            print(jid,"automatic enrichment complete",flush=True)
+                        except Exception as exc:
+                            failed_backfill.add(jid)
+                            print(jid,"automatic enrichment deferred",type(exc).__name__,flush=True)
+                    else:
+                        time.sleep(.5)
                 if args.once:
                     return
         except KeyboardInterrupt:

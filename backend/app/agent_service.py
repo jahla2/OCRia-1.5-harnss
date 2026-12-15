@@ -7,6 +7,7 @@ from .metadata import extract
 from .source_tables import source_tables
 from .agent_core import VERSION
 from .agent_graph import run
+from .agent_improvement import enrich,suggestions,table_roles
 
 def record(row):
     if not row:
@@ -31,7 +32,11 @@ def execute(store,jid,prompt="",mode="fast",model="qwen3.5:0.8b",kind="prompt",n
             return cached
     if native is None:
         native,_=native_for(store,jid)
-    analysis=run(native,source_tables(native),extract(native,result["canonical"]),prompt,mode,model)
+    metadata=enrich(native,extract(native,result["canonical"]))
+    analysis=run(native,source_tables(native),metadata,prompt,"automatic" if kind=="automatic" else mode,model)
+    if kind=="automatic":
+        enhanced,added=suggestions(metadata,analysis)
+        analysis["improvements"]={"metadata":enhanced,"added_model_candidates":added,"table_roles":table_roles(analysis)}
     rid=hashlib.sha256(f"{jid}:{result['native_sha256']}:{VERSION}:auto".encode()).hexdigest() if kind=="automatic" else uid()
     with store.connection() as c:
         c.execute("BEGIN IMMEDIATE")
@@ -43,4 +48,15 @@ def execute(store,jid,prompt="",mode="fast",model="qwen3.5:0.8b",kind="prompt",n
         return record(store.one(c,"SELECT * FROM agent_runs WHERE id=?",(rid,)))
 
 def default_analysis(store,jid):
-    return execute(store,jid,kind="automatic")
+    # Read only. GET requests never trigger inference.
+    return latest(store,jid,"automatic")
+
+def pending_automatic(store,exclude=()):
+    with store.connection() as c:
+        rows=c.execute("""SELECT j.id FROM jobs j JOIN results r ON r.job_id=j.id
+            WHERE j.status IN ('awaiting_review','approved','rejected')
+            AND NOT EXISTS(SELECT 1 FROM agent_runs a WHERE a.job_id=j.id AND a.kind='automatic'
+            AND a.version=? AND a.revision_hash=r.revision_hash AND a.native_sha256=r.native_sha256)
+            ORDER BY j.created_at,j.id""",(VERSION,))
+        return next((row["id"] for row in rows if row["id"] not in exclude),None)
+

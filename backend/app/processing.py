@@ -106,6 +106,7 @@ class Processing:
         if existing:
             if existing["native_sha256"]!=meta["native_sha256"]:
                 raise ValueError("Result provenance changed")
+            self.improve(jid)
             return existing["revision_hash"]
         job=self.store.job(jid)
         cfg=json.loads(job["config_json"])
@@ -122,11 +123,15 @@ class Processing:
         self.store.save_result(jid,revision,meta["native_sha256"],canonical,
                                {"ocr_seconds":meta["ocr_seconds"],"agent_seconds":result["agent_seconds"],
                                 "parsed_pages":len(native["pages"]),"ai_status":result["ai"]["status"]},metadata=extract_metadata(native,canonical))
-        # New analysis is additive and must never invalidate successful OCR.
+        self.improve(jid,native)
+        return revision
+
+    def improve(self,jid,native=None):
+        # Automatic enrichment is additive; an unavailable model cannot fail OCR.
         try:
             from .agent_service import execute
+            self.store.stage(jid,"agent_enrichment")
             execute(self.store,jid,kind="automatic",native=native)
         except Exception as exc:
             with self.store.connection() as c:
                 self.store.event(c,jid,"agent_analysis_deferred",{"error_code":type(exc).__name__})
-        return revision

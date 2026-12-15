@@ -3,7 +3,7 @@ import re
 import math
 from decimal import Decimal, InvalidOperation
 
-VERSION = 1
+VERSION = 2
 SCHEMAS = {
     "statement": ("supplier", "customer", "currency", "document_date", "period_start", "period_end", "balance_due"),
     "invoice": ("supplier", "customer", "currency", "document_date", "invoice_number", "due_date", "subtotal", "tax", "total"),
@@ -52,6 +52,7 @@ class Evidence:
         self.blocks = {}
         self.exposed = set()
         self.selected = []
+        self.allowed_fields = None
         self._search = []
         for p in native.get("pages", []):
             n = p["page"]
@@ -236,6 +237,8 @@ class Evidence:
             return results
         if name == "select_evidence" and set(args) in ({"field", "id"}, {"field", "id", "quote"}) and isinstance(args["field"], str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_ ]{0,63}", args["field"]) and isinstance(args["id"], str):
             eid = args["id"]
+            if self.allowed_fields is not None and args["field"] not in self.allowed_fields:
+                raise ValueError("Field outside automatic extraction scope")
             if eid in self.exposed and self.items[eid]["text"].strip() and len(self.items[eid]["text"]) <= 600 and len(self.selected) < 12:
                 quote = args.get("quote", self.items[eid]["text"])
                 if not isinstance(quote, str) or not quote.strip() or quote not in self.items[eid]["text"]:

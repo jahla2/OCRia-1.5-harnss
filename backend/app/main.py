@@ -62,7 +62,7 @@ class DecisionInput(BaseModel):
 
 def create_app(root=None):
     store=Store(root or Path(os.environ.get("OCRIA_STORAGE",str(ROOT/"storage"))))
-    app=FastAPI(title="OCRia Intelligence Studio",version="4.1.0")
+    app=FastAPI(title="OCRia Intelligence Studio",version="4.2.0")
     app.state.store=store
     app.add_middleware(TrustedHostMiddleware,allowed_hosts=["127.0.0.1","localhost"])
 
@@ -189,7 +189,7 @@ def create_app(root=None):
         r=store.result(jid)
         return {**r,"approval_blockers":approval_blockers(r["canonical"]),"decision":store.decision(jid)}
 
-    def metadata_view(jid):
+    def metadata_base(jid):
         stored=store.metadata(jid)
         if stored is not None:
             if stored["candidates"].get("version",0)<2:
@@ -202,6 +202,16 @@ def create_app(root=None):
         native,folder=native_for(store,jid)
         return {"job_id":jid,"revision_hash":result["revision_hash"],"candidates":extract_metadata(native,result["canonical"]),
                 "verified":{},"version":0,"verified_by":None,"updated_at":None}
+
+    def metadata_view(jid):
+        record=metadata_base(jid)
+        automatic=default_analysis(store,jid)
+        if automatic:
+            improved=automatic["analysis"].get("improvements",{}).get("metadata")
+            if improved:
+                record["candidates"]=improved
+        record["automatic_analysis_ready"]=automatic is not None
+        return record
 
     @app.get("/api/jobs/{jid}/metadata")
     def metadata(jid:str):

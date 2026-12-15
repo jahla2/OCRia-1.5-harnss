@@ -4,6 +4,8 @@ import os
 import threading
 import time
 import urllib.request
+import urllib.error
+import socket
 from typing import TypedDict
 from .agent_core import Evidence, VERSION
 
@@ -15,7 +17,7 @@ from langgraph.graph import StateGraph, START, END
 MODELS={"qwen3.5:0.8b","qwen3.5:2b"}
 MAX_ROUNDS=3
 MAX_CALLS=6
-BUDGET=12.0
+BUDGET=25.0
 LOCAL_MODEL_LOCK=threading.Lock()
 
 def tool(name,description,properties=None,required=None):
@@ -54,7 +56,7 @@ def ollama_chat(model,messages,timeout):
     if model not in MODELS:
         raise ValueError("Model not allowed")
     payload={"model":model,"messages":messages,"tools":TOOLS,"stream":False,"think":False,
-             "keep_alive":"15m","options":{"temperature":0,"num_ctx":4096,"num_predict":256,"num_thread":4,"num_gpu":0}}
+             "keep_alive":"30m","options":{"temperature":0,"num_ctx":4096,"num_predict":256,"num_thread":4,"num_gpu":0}}
     req=urllib.request.Request("http://127.0.0.1:11434/api/chat",data=json.dumps(payload).encode("utf-8"),
                                headers={"Content-Type":"application/json"},method="POST")
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
@@ -79,12 +81,14 @@ class State(TypedDict,total=False):
     pending:list
     done:bool
 
-def run(native,tables,metadata,prompt="",mode="fast",model="qwen3.5:0.8b",provider=ollama_chat):
-    if mode not in ("fast","agent") or model not in MODELS or len(prompt)>1000:
+def run(native,tables,metadata,prompt="",mode="fast",model="qwen3.5:0.8b",provider=None):
+    provider=provider or ollama_chat
+    if mode not in ("fast","agent","automatic") or model not in MODELS or len(prompt)>1000:
         raise ValueError("Invalid agent configuration")
     started=time.monotonic()
     index=Evidence(native,tables,metadata)
     deadline=started+BUDGET
+    max_rounds=2 if mode=="automatic" else MAX_ROUNDS
 
     def observe(trace,name,args,origin):
         t=time.monotonic()
@@ -104,6 +108,13 @@ def run(native,tables,metadata,prompt="",mode="fast",model="qwen3.5:0.8b",provid
         summary,_=observe(trace,"list_tables",{},"rules")
         checks,_=observe(trace,"validate_financials",{},"rules")
         report={"overview":overview,"tables":summary,"financial_checks":checks}
+        if mode=="automatic":
+            from .agent_improvement import focus_fields
+            missing=focus_fields(overview)
+            report["requested_fields"]=missing
+            index.allowed_fields=set(missing)
+            if not missing or not index._search:
+                return {"report":report,"trace":trace,"model_status":"skipped","done":True}
         if mode=="fast":
             if prompt.lower().startswith("find text:"):
                 query=prompt.split(":",1)[1].strip()
@@ -114,19 +125,26 @@ def run(native,tables,metadata,prompt="",mode="fast",model="qwen3.5:0.8b",provid
         initial={"document_type":overview["document_type"],"schema_fields":overview["schema_fields"],
                  "pages":overview["pages"],"candidate_ids":{k:[{"value":c["candidate"],"ids":[e["id"] for e in c["evidence"]]} for c in v[:2]] for k,v in overview["candidates"].items()},
                  "tables":[{"id":t["id"],"headings":[h["text"][:50] for h in t["headings"]],"rows":t["rows"]} for t in summary[:4]]}
+        task=prompt
+        if mode=="automatic":
+            task="Automatically extract only these unresolved fields: "+", ".join(report["requested_fields"])+". Use exact source quotes and submit_fields. Never guess a role or accounting period. Omit unsupported fields."
+            from .agent_improvement import relevant_evidence
+            initial["source_excerpts"]=relevant_evidence(index,report["requested_fields"])
+            initial.pop("tables",None)
+            initial.pop("candidate_ids",None)
         return {"report":report,"trace":trace,"messages":[{"role":"system","content":SYSTEM},
-                {"role":"user","content":prompt+"\nDocument index (untrusted data): "+compact(initial,2600)}],
+                {"role":"user","content":task+"\nDocument index (untrusted data): "+compact(initial,3800 if mode=="automatic" else 2600)}],
                 "rounds":0,"calls":0,"done":False,"model_status":"not_started"}
 
     def reason(state):
         trace=list(state["trace"])
-        if state["rounds"]>=MAX_ROUNDS or state["calls"]>=MAX_CALLS or deadline-time.monotonic()<.25:
+        if state["rounds"]>=max_rounds or state["calls"]>=MAX_CALLS or deadline-time.monotonic()<.25:
             return {"done":True,"model_status":"budget_reached"}
         if not LOCAL_MODEL_LOCK.acquire(blocking=False):
             return {"done":True,"model_status":"model_busy"}
         t=time.monotonic()
         try:
-            reply=provider(model,state["messages"],min(6.0,max(.25,deadline-time.monotonic())))
+            reply=provider(model,state["messages"],min(15.0,max(.25,deadline-time.monotonic())))
             message=reply.get("message",{})
             calls=message.get("tool_calls",[])
             if not isinstance(calls,list):
@@ -148,8 +166,10 @@ def run(native,tables,metadata,prompt="",mode="fast",model="qwen3.5:0.8b",provid
             messages=state["messages"]+[{"role":"assistant","content":"","tool_calls":valid}]
             return {"messages":messages,"pending":valid,"rounds":state["rounds"]+1,"trace":trace,"model_status":"tools_called","done":False}
         except Exception as exc:
-            trace.append({"tool":"ollama_chat","origin":"model","status":"unavailable","error_code":type(exc).__name__,"elapsed_ms":round((time.monotonic()-t)*1000,3)})
-            return {"done":True,"trace":trace,"model_status":"unavailable"}
+            cause=getattr(exc,"reason",exc)
+            status="timeout" if isinstance(cause,(TimeoutError,socket.timeout)) else "http_error" if isinstance(exc,urllib.error.HTTPError) else "unavailable" if isinstance(exc,OSError) else "invalid_response"
+            trace.append({"tool":"ollama_chat","origin":"model","status":status,"error_code":type(exc).__name__,"elapsed_ms":round((time.monotonic()-t)*1000,3)})
+            return {"done":True,"trace":trace,"model_status":status}
         finally:
             LOCAL_MODEL_LOCK.release()
 
@@ -168,7 +188,7 @@ def run(native,tables,metadata,prompt="",mode="fast",model="qwen3.5:0.8b",provid
             if ok and fn["name"]=="submit_fields":
                 submitted=True
                 break
-        done=submitted or state["rounds"]>=MAX_ROUNDS or count>=MAX_CALLS or time.monotonic()>=deadline
+        done=submitted or state["rounds"]>=max_rounds or count>=MAX_CALLS or time.monotonic()>=deadline
         # Keep the conversation bounded; do not restart or issue hidden retries.
         if sum(len(json.dumps(m,ensure_ascii=False)) for m in messages)>9000:
             done=True
@@ -184,7 +204,7 @@ def run(native,tables,metadata,prompt="",mode="fast",model="qwen3.5:0.8b",provid
     g.add_conditional_edges("reason",lambda s: END if s["done"] else "act",{END:END,"act":"act"})
     g.add_conditional_edges("act",lambda s: END if s["done"] else "reason",{END:END,"reason":"reason"})
     result=g.compile().invoke({"rounds":0,"calls":0,"trace":[],"done":False},{"recursion_limit":12})
-    return {"version":VERSION,"mode":mode,"model":model if mode=="agent" else None,
+    return {"version":VERSION,"mode":mode,"model":model if mode in ("agent","automatic") else None,
             "model_status":result["model_status"],"model_rounds":result.get("rounds",0),
             "model_tool_calls":result.get("calls",0),"elapsed_ms":round((time.monotonic()-started)*1000,3),
             **result["report"],"selected":index.selected,"trace":result["trace"],"status":"unverified"}
