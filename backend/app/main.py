@@ -1,5 +1,6 @@
 """Local-only FastAPI studio foundation. Do not expose publicly."""
 import hashlib
+import json
 import os
 import shutil
 from datetime import date
@@ -161,7 +162,11 @@ def create_app(root=None):
     @app.get("/api/jobs/{jid}/pages/{page_number}/content")
     def page_content(jid:str,page_number:int):
         native,folder=native_for(store,jid)
-        return document_page(native,folder,page_number)
+        response=document_page(native,folder,page_number)
+        cfg=json.loads(store.job(jid)["config_json"])
+        response["image_extraction_enabled"]=bool(cfg.get("extract_images"))
+        response["profile"]=cfg.get("studio_profile","legacy")
+        return response
 
     @app.get("/api/jobs/{jid}/images/{index}")
     def extracted_image(jid:str,index:int):

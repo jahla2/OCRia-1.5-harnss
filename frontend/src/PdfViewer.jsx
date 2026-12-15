@@ -9,6 +9,9 @@ export default function PdfViewer({documentId,pages,rows,documentEvidence,select
   const [doc,setDoc]=useState(null),[error,setError]=useState(""),[renderError,setRenderError]=useState("");
   const [scale,setScale]=useState(1),[size,setSize]=useState(null),[allBoxes,setAllBoxes]=useState(true);
   const [available,setAvailable]=useState(460);
+  const [capture,setCapture]=useState(false),[region,setRegion]=useState(null),[captureError,setCaptureError]=useState("");
+  const drag=useRef(null);
+  useEffect(()=>{setRegion(null);drag.current=null;setCaptureError("");setCapture(false)},[documentId,page,scale,available]);
   const host=useRef(null),surface=useRef(null),scroll=useRef(null);
   useEffect(()=>{
     if(!scroll.current)return;
@@ -60,6 +63,44 @@ export default function PdfViewer({documentId,pages,rows,documentEvidence,select
     })();
     return()=>{live=false;task?.cancel();};
   },[doc,page,scale,available]);
+  function point(event){
+    const rect=event.currentTarget.getBoundingClientRect();
+    if(!rect.width||!rect.height)return null;
+    return [Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width)),
+            Math.max(0,Math.min(1,(event.clientY-rect.top)/rect.height))];
+  }
+  function startRegion(event){
+    if(event.button!==0)return;
+    const p=point(event);if(!p)return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current=p;setRegion([p[0],p[1],p[0],p[1]]);setCaptureError("");
+  }
+  function moveRegion(event){
+    if(!drag.current)return;
+    const p=point(event),a=drag.current;if(!p)return;
+    setRegion([Math.min(a[0],p[0]),Math.min(a[1],p[1]),Math.max(a[0],p[0]),Math.max(a[1],p[1])]);
+  }
+  function downloadRegion(){
+    const canvas=host.current?.querySelector("canvas");
+    if(!canvas||!region)return;
+    try{
+      const [x,y,x2,y2]=region;
+      const left=Math.floor(x*canvas.width),top=Math.floor(y*canvas.height);
+      const w=Math.min(canvas.width-left,Math.ceil(x2*canvas.width)-left);
+      const h=Math.min(canvas.height-top,Math.ceil(y2*canvas.height)-top);
+      if(w<3||h<3){setCaptureError("Select a larger region.");return;}
+      const crop=document.createElement("canvas");crop.width=w;crop.height=h;
+      crop.getContext("2d").drawImage(canvas,left,top,w,h,0,0,w,h);
+      crop.toBlob(blob=>{
+        if(!blob){setCaptureError("Image capture failed.");return;}
+        const url=URL.createObjectURL(blob);
+        const anchor=document.createElement("a");
+        anchor.href=url;anchor.download="page-"+page+"-region.png";
+        document.body.appendChild(anchor);anchor.click();anchor.remove();
+        setTimeout(()=>URL.revokeObjectURL(url),1000);
+      },"image/png");
+    }catch(e){setCaptureError(e.message||"Image capture failed.");}
+  }
   const native=pages?.find(p=>p.page===page);
   const canDraw=size?.page===page&&compatibleGeometry(native,size.original)&&size.rotation===0;
   const evidence=canDraw?(documentEvidence===null||documentEvidence===undefined?evidenceOnPage(rows,page):documentEvidence.filter(e=>e.row.page===page)):[];
@@ -86,17 +127,20 @@ export default function PdfViewer({documentId,pages,rows,documentEvidence,select
       {!error&&!renderError&&!size&&<div className="loading-label">Rendering page…</div>}
       <div ref={surface} className="pdf-surface" style={size?{width:size.width,height:size.height}:undefined}>
         <div ref={host} className="canvas-host"/>
-        {canDraw&&<svg className="evidence-layer" viewBox={"0 0 "+native.width+" "+native.height} preserveAspectRatio="none" aria-label="Extracted source evidence">
+        {canDraw&&!capture&&<svg className="evidence-layer" viewBox={"0 0 "+native.width+" "+native.height} preserveAspectRatio="none" aria-label="Extracted source evidence">
           {visible.map(e=>{const b=e.field.bbox;const chosen=e.key===selected?.key;
             return <rect key={e.key} x={b[0]} y={b[1]} width={b[2]-b[0]} height={b[3]-b[1]}
               className={(e.field.evidence_status==="shared_source_span"?"coarse-box":"exact-box")+(chosen?" chosen-box":"")}
               data-selected={chosen} onClick={()=>onSelect(e.row,e.role)}><title>{label(e.role)+": "+e.field.text}</title></rect>
           })}
         </svg>}
+        {capture&&size&&<div className="region-overlay" onPointerDown={startRegion} onPointerMove={moveRegion} onPointerUp={e=>{moveRegion(e);drag.current=null}} onPointerCancel={()=>{drag.current=null;setRegion(null)}}>{region&&<div className="region-rectangle" style={{left:region[0]*100+"%",top:region[1]*100+"%",width:(region[2]-region[0])*100+"%",height:(region[3]-region[1])*100+"%"}}/>}</div>}
       </div>
     </div>
     <div className="pdf-footer"><label className="inline"><input type="checkbox" checked={allBoxes} onChange={e=>setAllBoxes(e.target.checked)}/>{documentEvidence!=null?"All document boxes":"All field boxes"}</label>
       <span><i className="legend exact"/>{documentEvidence!=null?"Native content":"Direct / refined"} {documentEvidence==null&&<><i className="legend coarse"/>Shared span</>}</span></div>
+    <div className="pdf-footer"><button className="small-button" disabled={!size} onClick={()=>{setCapture(v=>!v);setRegion(null);setCaptureError("");drag.current=null}}>{capture?"Exit capture":"Capture region"}</button>{capture&&<><small>Drag around a logo or illustration.</small><button className="small-button" disabled={!region||region[2]-region[0]<.005||region[3]-region[1]<.005} onClick={downloadRegion}>Download PNG</button></>}</div>
+    {captureError&&<p className="notice">{captureError}</p>}
     {native&&size&&!canDraw&&<p className="notice">Overlay hidden: rotated page or source dimensions differ. Verify the original PDF manually.</p>}
     {selected&&<div className="evidence-details"><span className="eyebrow">SELECTED FIELD</span><strong>{label(selected.role)} · {selected.field.text}</strong>
       <small>{label(selected.field.evidence_status)} · page {selected.row.page}</small>

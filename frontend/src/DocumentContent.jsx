@@ -58,12 +58,13 @@ export default function DocumentContent({content,jobId,loading,error,onSelect,on
       {blocks.filter(b=>matches(JSON.stringify(b))).map((b,i)=>{const index=blocks.indexOf(b);return <article className="document-block" key={index}><button className="block-title" onClick={()=>select("block:"+index)}><span>{label(b.kind||"block")}</span><small>Block {index+1} · locate source</small></button>{Array.isArray(b.rows)?<Table block={b}/>:<p className="native-text">{rawText(b.text)||((b.lines||[]).map(l=>typeof l==="string"?l:rawText(l?.text)).join("\n"))||"No block text; see source geometry."}</p>}</article>})}
       {!blocks.length&&<p className="notice">No layout blocks returned. Complete native page text is available below.</p>}
       <details open><summary>Complete page text (including non-table content)</summary><pre className="full-text">{query?raw.split("\n").filter(matches).join("\n"):raw}</pre></details>
+      <details><summary>All native text items ({items.length}) — includes unassigned text</summary><div className="text-evidence-list">{items.map((item,i)=>({item,i})).filter(({item})=>matches(item.text)).map(({item,i})=><button key={i} className="text-item" onClick={()=>select("text:"+i)}><span>{rawText(item.text)||"Empty text item"}</span><small>#{i+1}</small></button>)}</div></details>
       <h3>Embedded images</h3><ImageGrid images={images} jobId={jobId} select={select}/>
     </>}
     {view==="text"&&<pre className="full-text">{query?raw.split("\n").filter(matches).join("\n"):raw||"No text returned."}</pre>}
     {view==="items"&&<div className="text-evidence-list">{items.map((item,i)=>({item,i})).filter(({item})=>matches(item.text)).map(({item,i})=><button key={i} className="text-item" onClick={()=>select("text:"+i)}><span>{rawText(item.text)||"Empty text item"}</span><small>#{i+1}{boxOf(item.bbox||item)?" · locate source": " · no geometry"}</small></button>)}</div>}
     {view==="images"&&<><ImageGrid images={images} jobId={jobId} select={select}/>
-      <p className="muted">Embedded raster images are separate from vector artwork. Vector logos and scanned-page logos may not exist as standalone image files; their appearance is preserved in the original PDF.</p>
+      <p className="muted">Embedded raster images are separate from vector artwork. Use Capture region in the original PDF viewer to download a logo or illustration that is vector artwork or part of a scanned page.</p>
       {content.image_error_count>0&&<p className="notice">Image decode errors reported for this document: {content.image_error_count}</p>}
       <h3>Vector artwork</h3><p>{content.vector_graphics?.shapes?.length??0} shapes · {content.vector_graphics?.lines?.length??0} lines</p>
       <div className="text-evidence-list">{(content.vector_graphics?.shapes||[]).map((s,i)=><button key={i} className="text-item" onClick={()=>select("shape:"+i)}>Vector shape {i+1}<small>{s.fill_color||s.stroke_color||"Locate source"}</small></button>)}</div></>}
