@@ -13,7 +13,8 @@ from intelligence.exports import export_csv
 def configuration(store,session_id,mode="rules"):
     cfg=read_json(ROOT/"config.json")
     profiles=cfg.pop("profiles")
-    cfg.update(profiles["agent_fast"])
+    cfg.update(profiles["studio_full"])
+    cfg["studio_profile"]="studio_full"
     cfg["extract_blocks"]=True
     cfg["agent"]={**DEFAULTS,**cfg.get("agent",{}),"enabled":True,"mode":mode,
                   "memory_db":str(store.memory),"scope":session_id}
@@ -52,6 +53,10 @@ def parse_document(source,cfg,out):
     pending=out/f"native.{uuid.uuid4().hex}.pending.json"
     args=base_args(source,cfg,None)+["--format","json","-o",pending]
     args += [flag for key,flag in FEATURES.items() if cfg.get(key)]
+    if cfg.get("extract_images"):
+        images=out/"images"
+        images.mkdir(exist_ok=True)
+        args += ["--image-output-dir",images.resolve()]
     try:
         elapsed=invoke(args,cfg,out/"parse.log")
         verify_native(read_json(pending),cfg["max_pages"],expected_pages(source,cfg["max_pages"]))

@@ -97,3 +97,7 @@ See [V2.1.md](V2.1.md) for evidence-level geometry, transaction completeness, re
 ## React Studio UI
 
 [Run the React + PDF.js review studio](docs/V3.1_REACT.md) using the existing local FastAPI, LangGraph worker and SQLite storage.
+
+## Whole-document view
+
+[V3.1.1 complete document extraction](docs/V3.1.1_DOCUMENT.md): Studio full profile, native text, layout and embedded images, separate from financial transactions.

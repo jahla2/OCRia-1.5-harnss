@@ -58,6 +58,25 @@
       "word_boxes": false,
       "extract_xfa_packets": false,
       "extract_blocks": true
+    },
+    "studio_full": {
+      "dpi": 250,
+      "num_workers": 4,
+      "markdown": false,
+      "screenshots": false,
+      "extract_images": true,
+      "extract_vector_graphics": true,
+      "extract_annotations": true,
+      "extract_form_fields": true,
+      "extract_structure_tree": true,
+      "extract_content_bounds": true,
+      "extract_text_metadata": true,
+      "complexity": false,
+      "word_boxes": false,
+      "extract_xfa_packets": false,
+      "extract_blocks": true,
+      "preserve_small_text": true,
+      "keep_headers_footers": true
     }
   },
   "word_boxes": true,

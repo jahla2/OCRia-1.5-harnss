@@ -5,7 +5,7 @@ import {compatibleGeometry,evidenceOnPage,label} from "./model.mjs";
 import {Icon} from "./icons.jsx";
 GlobalWorkerOptions.workerSrc=workerUrl;
 
-export default function PdfViewer({documentId,pages,rows,selected,page,setPage,onSelect}){
+export default function PdfViewer({documentId,pages,rows,documentEvidence,selected,page,setPage,onSelect}){
   const [doc,setDoc]=useState(null),[error,setError]=useState(""),[renderError,setRenderError]=useState("");
   const [scale,setScale]=useState(1),[size,setSize]=useState(null),[allBoxes,setAllBoxes]=useState(true);
   const [available,setAvailable]=useState(460);
@@ -62,7 +62,7 @@ export default function PdfViewer({documentId,pages,rows,selected,page,setPage,o
   },[doc,page,scale,available]);
   const native=pages?.find(p=>p.page===page);
   const canDraw=size?.page===page&&compatibleGeometry(native,size.original)&&size.rotation===0;
-  const evidence=canDraw?evidenceOnPage(rows,page):[];
+  const evidence=canDraw?(documentEvidence===null||documentEvidence===undefined?evidenceOnPage(rows,page):documentEvidence.filter(e=>e.row.page===page)):[];
   const visible=evidence.filter(e=>allBoxes||e.key===selected?.key).sort((a,b)=>Number(a.key===selected?.key)-Number(b.key===selected?.key));
   useEffect(()=>{
     if(!selected||selected.row.page!==page||!size||!canDraw)return;
@@ -95,8 +95,8 @@ export default function PdfViewer({documentId,pages,rows,selected,page,setPage,o
         </svg>}
       </div>
     </div>
-    <div className="pdf-footer"><label className="inline"><input type="checkbox" checked={allBoxes} onChange={e=>setAllBoxes(e.target.checked)}/>All field boxes</label>
-      <span><i className="legend exact"/>Direct / refined <i className="legend coarse"/>Shared span</span></div>
+    <div className="pdf-footer"><label className="inline"><input type="checkbox" checked={allBoxes} onChange={e=>setAllBoxes(e.target.checked)}/>{documentEvidence!=null?"All document boxes":"All field boxes"}</label>
+      <span><i className="legend exact"/>{documentEvidence!=null?"Native content":"Direct / refined"} {documentEvidence==null&&<><i className="legend coarse"/>Shared span</>}</span></div>
     {native&&size&&!canDraw&&<p className="notice">Overlay hidden: rotated page or source dimensions differ. Verify the original PDF manually.</p>}
     {selected&&<div className="evidence-details"><span className="eyebrow">SELECTED FIELD</span><strong>{label(selected.role)} · {selected.field.text}</strong>
       <small>{label(selected.field.evidence_status)} · page {selected.row.page}</small>

@@ -3,6 +3,7 @@ import {createRoot} from "react-dom/client";
 import {useResource,post,request} from "./api.js";
 import {Icon} from "./icons.jsx";
 import PdfViewer from "./PdfViewer.jsx";
+import DocumentContent,{contentEvidence} from "./DocumentContent.jsx";
 import {ROLES,ACTIVE,RESULT_STATES,text,label,elapsed,rowsFrom,filterRows,financialSummary} from "./model.mjs";
 import "./styles.css";
 
@@ -92,7 +93,7 @@ function App(){
   const health=useResource("/health",5000);
   const sessions=useResource("/api/sessions",10000);
   const [sid,setSid]=useState(""),[did,setDid]=useState(""),[newSession,setNewSession]=useState(false),[files,setFiles]=useState([]),[mode,setMode]=useState("rules");
-  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState(""),[tab,setTab]=useState("transactions"),[page,setPage]=useState(1),[selected,setSelected]=useState(null);
+  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState(""),[tab,setTab]=useState("document"),[page,setPage]=useState(1),[selected,setSelected]=useState(null);
   const docs=useResource(sid?"/api/sessions/"+sid+"/documents":null,1500);
   const session=sessions.data?.find(s=>s.id===sid);
   const doc=docs.data?.find(d=>d.id===did);
@@ -104,6 +105,8 @@ function App(){
   const result=useResource(jid&&ready?"/api/jobs/"+jid+"/results":null);
   useEffect(()=>{if(jid&&ready)result.refresh()},[jid,job.data?.status,ready,result.refresh]);
   const geometry=useResource(jid&&result.data?"/api/jobs/"+jid+"/pages":null);
+  const pageContent=useResource(jid&&result.data&&tab==="document"?"/api/jobs/"+jid+"/pages/"+page+"/content":null);
+  const wholeEvidence=useMemo(()=>contentEvidence(pageContent.data),[pageContent.data]);
   const events=useResource(jid?"/api/jobs/"+jid+"/events":null,tab==="activity"?1500:5000);
   const canonical=result.data?.canonical;
   const rows=useMemo(()=>rowsFrom(canonical),[canonical]);
@@ -113,7 +116,7 @@ function App(){
   const review=docs.data?.filter(d=>d.job_status==="awaiting_review").length||0;
   useEffect(()=>{if(!sid&&sessions.data?.length)setSid(sessions.data[0].id)},[sid,sessions.data]);
   useEffect(()=>{if(!did&&docs.data?.length)setDid(docs.data[0].id)},[did,docs.data]);
-  useEffect(()=>{setPage(1);setSelected(null);setTab("transactions")},[did]);
+  useEffect(()=>{setPage(1);setSelected(null);setTab("document")},[did]);
   function chooseSession(id){setSid(id);setDid("");setSelected(null);setPage(1);setFiles([]);setError("");setNotice("");}
   function selectField(row,role){if(!row.fields?.[role])return;setPage(row.page);setSelected({key:row.key+":"+role,row,role,field:row.fields[role]});}
   async function action(fn){
@@ -173,13 +176,14 @@ function App(){
           {result.data&&<a className="secondary" href={"/api/jobs/"+jid+"/artifacts/transactions.csv"} download><Icon name="download"/>CSV</a>}</div></section>}
         {jobStatus==="failed"&&<div className="error">Processing failed: {job.data?.error_code||"See worker terminal"}. Original document remains unchanged.</div>}
         {doc&&ACTIVE.has(jobStatus)&&<div className="notice"><span className="spinner"/> {label(jobStatus)} · {label(job.data?.stage)}. If the job stays queued, start the worker in a separate terminal.</div>}
-        {canonical&&<><div className="metric-grid result-metrics"><Metric name="Document type" value={label(canonical.classification?.type)} detail={"Extraction: "+label(canonical.status)}/><Metric name="Rows recovered" value={rows.length} detail={(canonical.quality?.rows_with_geometry_review??"—")+" require geometry review"}/><Metric name="Balance checks" value={financial.count?financial.passed+"/"+(financial.passed+financial.mismatches+financial.unverifiable):"—"} detail={financial.mismatches+" mismatches · "+financial.status}/><Metric name="Intelligence" value={elapsed(result.data.metrics?.agent_seconds)} detail={"OCR "+elapsed(result.data.metrics?.ocr_seconds)+" · AI "+text(result.data.metrics?.ai_status)}/></div></>}
+        {canonical&&<><div className="metric-grid result-metrics"><Metric name="Document type" value={label(canonical.classification?.type)} detail={"Financial review: "+label(canonical.status)}/><Metric name="Rows recovered" value={rows.length} detail={(canonical.quality?.rows_with_geometry_review??"—")+" require geometry review"}/><Metric name="Balance checks" value={financial.count?financial.passed+"/"+(financial.passed+financial.mismatches+financial.unverifiable):"—"} detail={financial.mismatches+" mismatches · "+financial.status}/><Metric name="Intelligence" value={elapsed(result.data.metrics?.agent_seconds)} detail={"OCR "+elapsed(result.data.metrics?.ocr_seconds)+" · AI "+text(result.data.metrics?.ai_status)}/></div></>}
         {doc&&<div className="review-grid">
-          <PdfViewer key={doc.id} documentId={doc.id} pages={geometry.data?.pages||[]} rows={rows} page={page} setPage={setPage} selected={selected} onSelect={selectField}/>
+          <PdfViewer key={doc.id} documentId={doc.id} pages={geometry.data?.pages||[]} rows={rows} documentEvidence={tab==="document"?wholeEvidence:null} page={page} setPage={setPage} selected={selected} onSelect={selectField}/>
           <section className="panel results-panel">
-            <div className="panel-head"><div><h2>Extraction results</h2><small>Canonical values and source evidence</small></div>{canonical&&<Badge value={canonical.status}/>}</div>
-            <div className="tabs" role="tablist" aria-label="Result views">{[["transactions","Transactions"],["quality","Quality"],["json","JSON"],["activity","Activity"],["approval","Approval"]].map(([k,v])=><button key={k} role="tab" aria-selected={tab===k} className={tab===k?"active":""} onClick={()=>setTab(k)}>{v}</button>)}</div>
+            <div className="panel-head"><div><h2>Extraction results</h2><small>Whole document, financial transactions and source evidence</small></div>{canonical&&<Badge value={canonical.status}/>}</div>
+            <div className="tabs" role="tablist" aria-label="Result views">{[["document","Document"],["transactions","Transactions"],["quality","Quality"],["json","JSON"],["activity","Activity"],["approval","Approval"]].map(([k,v])=><button key={k} role="tab" aria-selected={tab===k} className={tab===k?"active":""} onClick={()=>{setSelected(null);setTab(k)}}>{v}</button>)}</div>
             {tab==="activity"?<Activity events={events.data} error={events.error}/>:!canonical?<><ErrorLine error={result.error}/><Empty title={ACTIVE.has(jobStatus)?"Processing document":"Results not available"} detail="The extracted data will appear after the worker saves its result."/></>:
+              tab==="document"?<DocumentContent key={jid} content={pageContent.data} jobId={jid} error={pageContent.error} loading={pageContent.loading} onSelect={selectField} onPage={setPage} pageCount={geometry.data?.pages?.length||result.data?.metrics?.parsed_pages||1}/>:
               tab==="transactions"?<Transactions rows={rows} selected={selected} onSelect={selectField} page={page}/>:
               tab==="quality"?<Quality canonical={canonical}/>:
               tab==="json"?<JsonView key={jid} jobId={jid} canonical={canonical}/>:
@@ -189,7 +193,7 @@ function App(){
         </div>}
         </>}
       </div>
-      <footer className="main-footer">OCRia Studio v3.1 · Data stays on this machine · Financial consolidation and external reconciliation are not yet implemented.</footer>
+      <footer className="main-footer">OCRia Studio v3.1.1 · Data stays on this machine · Financial consolidation and external reconciliation are not yet implemented.</footer>
     </main>
   </div>
 }

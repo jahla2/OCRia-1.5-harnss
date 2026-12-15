@@ -14,6 +14,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .db import ROOT,Store,Conflict,Missing,uid
 from .processing import configuration
 from .policy import approval_blockers
+from .document_content import native_for,document_page,image_file
 
 MAX_UPLOAD=100*1024*1024
 
@@ -156,6 +157,17 @@ def create_app(root=None):
             raise Conflict("Native artifact unavailable or identity changed")
         native=read_json(path)
         return {"coordinate_space":"top-left PDF points","pages":[{"page":p["page"],"width":p.get("width"),"height":p.get("height")} for p in native["pages"]]}
+
+    @app.get("/api/jobs/{jid}/pages/{page_number}/content")
+    def page_content(jid:str,page_number:int):
+        native,folder=native_for(store,jid)
+        return document_page(native,folder,page_number)
+
+    @app.get("/api/jobs/{jid}/images/{index}")
+    def extracted_image(jid:str,index:int):
+        native,folder=native_for(store,jid)
+        path,mime=image_file(folder,native.get("images") or [],index)
+        return FileResponse(path,media_type=mime,headers={"X-Content-Type-Options":"nosniff"})
 
     @app.get("/api/jobs/{jid}/artifacts/{name}")
     def artifact(jid:str,name:Literal["native.json","intelligent.json","canonical.json","transactions.csv"]):

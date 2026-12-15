@@ -115,6 +115,32 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(response.status_code,200)
         self.assertEqual(response.json(),{"coordinate_space":"top-left PDF points","pages":[{"page":1,"width":595,"height":842}]})
 
+    def test_full_document_content_and_image_paths(self):
+        from backend.app.document_content import document_page,image_file
+        from backend.app.db import Missing
+        folder=self.root/"artifacts-test"
+        (folder/"images").mkdir(parents=True)
+        (folder/"images"/"logo.png").write_bytes(b"synthetic raster")
+        native={"pages":[{"page":1,"width":595,"height":842,"text":"HEADER\nBODY\nFOOTER","text_items":[{"text":"HEADER"},{"text":"FOOTER"}],"blocks":[{"kind":"text","text":"BODY"}]}],"images":[{"id":"p1_i0","page":1,"name":"logo.png","path":"images/logo.png"},{"id":"p1_i1","page":1,"duplicate_of":"p1_i0"},{"page":1,"path":"../../secret.txt"}]}
+        result=document_page(native,folder,1)
+        self.assertEqual(result["text"],"HEADER\nBODY\nFOOTER")
+        self.assertEqual(len(result["text_items"]),2)
+        self.assertTrue(result["images"][0]["available"])
+        self.assertTrue(result["images"][1]["available"])
+        self.assertFalse(result["images"][2]["available"])
+        self.assertNotIn("path",result["images"][0])
+        with self.assertRaises(Missing):
+            image_file(folder,native["images"],2)
+        with self.assertRaises(Missing):
+            document_page(native,folder,2)
+
+    def test_studio_full_profile(self):
+        cfg=configuration(self.store,self.sid)
+        for name in ("extract_images","extract_blocks","extract_vector_graphics","extract_annotations","extract_form_fields","extract_structure_tree","extract_content_bounds","extract_text_metadata","keep_headers_footers","preserve_small_text"):
+            self.assertTrue(cfg[name])
+        self.assertEqual(cfg["dpi"],250)
+        self.assertFalse(cfg["word_boxes"])
+
     def test_hard_approval_blocker(self):
         from backend.app.policy import approval_blockers
         self.assertIn("unsupported_statement",approval_blockers({"classification":{"type":"invoice"}}))
