@@ -19,6 +19,7 @@ from .document_content import native_for,document_page,image_file
 from .deletion import delete,cleanup,pending
 from .metadata import extract as extract_metadata,FIELDS
 from .source_tables import source_tables
+from .agent_service import default_analysis,execute as run_agent,latest as latest_agent
 
 MAX_UPLOAD=100*1024*1024
 
@@ -47,6 +48,11 @@ class JobInput(BaseModel):
     document_id:str
     mode:Literal["rules","hybrid"]="rules"
 
+class AgentInput(BaseModel):
+    prompt:str=Field(min_length=1,max_length=1000)
+    mode:Literal["fast","agent"]="agent"
+    model:Literal["qwen3.5:0.8b","qwen3.5:2b"]="qwen3.5:0.8b"
+
 class DecisionInput(BaseModel):
     revision_hash:str=Field(pattern=r"^[a-f0-9]{64}$")
     decision:Literal["approve","reject"]
@@ -56,7 +62,7 @@ class DecisionInput(BaseModel):
 
 def create_app(root=None):
     store=Store(root or Path(os.environ.get("OCRIA_STORAGE",str(ROOT/"storage"))))
-    app=FastAPI(title="OCRia Intelligence Studio",version="3.1.3")
+    app=FastAPI(title="OCRia Intelligence Studio",version="4.1.0")
     app.state.store=store
     app.add_middleware(TrustedHostMiddleware,allowed_hosts=["127.0.0.1","localhost"])
 
@@ -211,6 +217,18 @@ def create_app(root=None):
         values={k:v for k,v in values.items() if v}
         current=metadata_view(jid)
         return store.verify_metadata(jid,body.revision_hash,body.version,values,body.actor.strip(),current["candidates"])
+
+    @app.get("/api/jobs/{jid}/agent-analysis")
+    def agent_analysis(jid:str):
+        return {"automatic":default_analysis(store,jid),"latest_prompt":latest_agent(store,jid,"prompt")}
+
+    @app.post("/api/jobs/{jid}/agent-analysis",status_code=201)
+    def agent_prompt(jid:str,body:AgentInput):
+        if not body.prompt.strip():
+            raise HTTPException(422,"Prompt required")
+        if body.mode=="fast" and not body.prompt.lower().strip().startswith("find text:"):
+            raise HTTPException(422,"Fast prompt mode supports Find text: followed by exact text. Use local agent for semantic prompts.")
+        return run_agent(store,jid,body.prompt.strip(),body.mode,body.model)
 
     @app.get("/api/jobs/{jid}/source-tables")
     def original_tables(jid:str):

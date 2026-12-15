@@ -66,6 +66,12 @@ class Store:
                     revision_hash TEXT NOT NULL, candidates_json TEXT NOT NULL,
                     verified_json TEXT NOT NULL DEFAULT '{}', version INTEGER NOT NULL DEFAULT 0,
                     verified_by TEXT, updated_at TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS agent_runs(
+                    id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id),
+                    kind TEXT NOT NULL CHECK(kind IN ('automatic','prompt')), version INTEGER NOT NULL,
+                    revision_hash TEXT NOT NULL, native_sha256 TEXT NOT NULL, prompt TEXT NOT NULL,
+                    output_json TEXT NOT NULL, created_at TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS idx_agent_runs_job ON agent_runs(job_id,kind,created_at);
                 CREATE TABLE IF NOT EXISTS pending_deletions(
                     id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('session','document')),
                     payload_json TEXT NOT NULL, created_at TEXT NOT NULL, error_code TEXT);

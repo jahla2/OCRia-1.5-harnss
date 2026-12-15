@@ -75,7 +75,7 @@ def prepare(store,kind,identifier):
                   (ticket,kind,dump(payload),now()))
         # Explicit child-first removal supports existing databases without FK cascades.
         for jid in jobs:
-            for table in ("events","decisions","document_metadata","results"):
+            for table in ("events","decisions","document_metadata","agent_runs","results"):
                 c.execute(f"DELETE FROM {table} WHERE job_id=?",(jid,))
             c.execute("DELETE FROM jobs WHERE id=?",(jid,))
         for did in documents:

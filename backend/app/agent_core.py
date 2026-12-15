@@ -1,0 +1,210 @@
+"""Read-only evidence tools. No model, database or OCR dependency."""
+import re
+import math
+from decimal import Decimal, InvalidOperation
+
+VERSION = 1
+SCHEMAS = {
+    "statement": ("supplier", "customer", "currency", "document_date", "period_start", "period_end", "balance_due"),
+    "invoice": ("supplier", "customer", "currency", "document_date", "invoice_number", "due_date", "subtotal", "tax", "total"),
+    "credit_note": ("supplier", "customer", "currency", "document_date", "credit_note_number", "reference", "total"),
+    "purchase_order": ("supplier", "customer", "currency", "document_date", "purchase_order_number", "total"),
+    "receipt": ("supplier", "currency", "document_date", "total"),
+    "unknown": ("supplier", "customer", "currency", "document_date"),
+}
+
+
+def bbox(obj):
+    if not isinstance(obj, dict):
+        return None
+    b = obj.get("bbox", obj)
+    try:
+        if isinstance(b, (list, tuple)) and len(b) == 4:
+            q = list(map(float, b))
+        elif all(k in b for k in ("x", "y", "width", "height")):
+            x, y, w, h = (float(b[k]) for k in ("x", "y", "width", "height"))
+            q = [x, y, x+w, y+h]
+        else:
+            q = [float(b[k]) for k in ("left", "top", "right", "bottom")]
+        if all(math.isfinite(v) for v in q) and q[2] > q[0] and q[3] > q[1]:
+            return q
+    except (TypeError, KeyError, ValueError, OverflowError):
+        pass
+    return None
+
+
+def money(value):
+    s = str(value).strip()
+    if not re.fullmatch(r"-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?", s) or len(s) > 32:
+        return None
+    try:
+        return Decimal(s.replace(",", ""))
+    except InvalidOperation:
+        return None
+
+
+class Evidence:
+    def __init__(self, native, tables, metadata):
+        self.items = {}
+        self.tables = {}
+        self.metadata = metadata
+        self.pages = []
+        self.exposed = set()
+        self.selected = []
+        self._search = []
+        for p in native.get("pages", []):
+            n = p["page"]
+            self.pages.append({"page": n, "width": p.get("width"), "height": p.get("height")})
+            for i, item in enumerate(p.get("text_items") or []):
+                if isinstance(item, dict):
+                    self.add(f"p{n}:text:{i}", n, "text", item.get("text"), bbox(item))
+            for i, line in enumerate(str(p.get("text") or "").splitlines()):
+                self.add(f"p{n}:line:{i}", n, "line", line)
+            for i, block in enumerate(p.get("blocks") or []):
+                if isinstance(block, dict):
+                    self.add(f"p{n}:block:{i}", n, str(block.get("kind") or "block"), block.get("text"), bbox(block))
+        for i, image in enumerate(native.get("images") or []):
+            if isinstance(image, dict) and isinstance(image.get("page"), int):
+                self.add(f"p{image['page']}:image:{i}", image["page"], "image", image.get("name") or "", bbox(image))
+        for table in tables.get("tables", []):
+            tid, n = table["id"], table["page"]
+            def ids(cells, section, row):
+                out = []
+                for j, c in enumerate(cells):
+                    eid = f"{tid}:{section}:{row}:{j}"
+                    self.add(eid, n, "table_cell", c.get("text"), bbox(c))
+                    out.append(eid)
+                return out
+            self.tables[tid] = {"id": tid, "page": n, "kind": table["kind"],
+                "header": ids(table.get("header", []), "header", 0),
+                "rows": [ids(row, "row", i) for i, row in enumerate(table.get("rows", []))],
+                "issues": table.get("issues", [])}
+        self._search = [(k, v["text"].casefold()) for k, v in self.items.items() if v["text"]]
+
+    def add(self, eid, page, kind, text, box=None):
+        if not isinstance(text, str):
+            text = "" if text is None else str(text)
+        self.items[eid] = {"id": eid, "page": page, "kind": kind, "text": text, "bbox": box}
+
+    def expose(self, eid):
+        item = self.items.get(eid)
+        if item is None:
+            return None
+        self.exposed.add(eid)
+        return {**item, "text": item["text"][:600], "truncated": len(item["text"]) > 600}
+
+    def search(self, query, page=None, limit=8):
+        q = query.strip().casefold()
+        if not q:
+            return []
+        # Prefer precise native geometry to page-line duplicates.
+        keys = (k for k, text in self._search if q in text and (page is None or self.items[k]["page"] == page))
+        result = []
+        for k in keys:
+            result.append(self.expose(k))
+            if len(result) >= limit:
+                break
+        return result
+
+    def table_summary(self):
+        return [{"id": t["id"], "page": t["page"], "kind": t["kind"], "rows": len(t["rows"]),
+                 "headings": [self.expose(i) for i in t["header"][:32]], "issues": t["issues"]} for t in list(self.tables.values())[:20]]
+
+    def candidates(self):
+        out = {}
+        for field, candidates in self.metadata.get("fields", {}).items():
+            values = []
+            for c in candidates[:10]:
+                src, n = c.get("source", {}), c.get("page")
+                ids = []
+                for kind, single, multi in (("text", "text_item_index", "text_item_indices"), ("line", "line_index", "line_indices")):
+                    indices = src.get(multi, [src[single]] if single in src else [])
+                    ids.extend(f"p{n}:{kind}:{i}" for i in indices)
+                refs = [self.expose(i) for i in dict.fromkeys(ids) if i in self.items]
+                if refs:
+                    values.append({"candidate": c.get("value"), "rule": c.get("rule"), "evidence": refs, "status": "suggested"})
+            if values:
+                out[field] = values
+        return out
+
+    def overview(self):
+        typ = self.metadata.get("document_type", "unknown")
+        if typ not in SCHEMAS:
+            typ = "unknown"
+        # Recognize a printed title when canonical classification is unknown.
+        if typ == "unknown":
+            titles = {v["text"].strip().casefold() for v in self.items.values() if v["page"] == 1 and v["kind"] in ("text", "line")}
+            choices = [t for t in SCHEMAS if t != "unknown" and t.replace("_", " ") in titles]
+            if len(choices) == 1:
+                typ = choices[0]
+        return {"document_type": typ, "schema_fields": list(SCHEMAS[typ]), "pages": len(self.pages),
+                "evidence_count": len(self.items), "images": sum(v["kind"] == "image" for v in self.items.values()),
+                "table_count": len(self.tables), "candidates": self.candidates()}
+
+    def financial(self):
+        """Only assess complete explicit invoice/payment/balance columns. Advisory."""
+        checks = []
+        totals = []
+        pattern = re.compile(r"^\s*(?:balance due|total due)\s*(?:[A-Z]{3})?\s*:?\s*([\d,]+\.\d{2})\s*$", re.I)
+        for eid, item in self.items.items():
+            if item["kind"] not in ("text", "line"):
+                continue
+            m = pattern.fullmatch(item["text"])
+            if m and money(m[1]) is not None:
+                totals.append((money(m[1]), eid))
+        for t in self.tables.values():
+            names = [" ".join(self.items[i]["text"].casefold().split()) for i in t["header"]]
+            roles = []
+            for nameset in ({"invoice amount"}, {"payment", "payments"}, {"balance", "balance nzd", "balance usd", "balance aud", "balance eur", "balance gbp"}):
+                hits = [i for i, name in enumerate(names) if name in nameset]
+                roles.append(hits[0] if len(hits) == 1 else None)
+            if None in roles or not t["rows"] or t["issues"]:
+                continue
+            passed = 0
+            amounts = []
+            for row in t["rows"]:
+                if len(row) != len(names):
+                    break
+                a, p, b = (money(self.items[row[j]]["text"]) for j in roles)
+                if None in (a, p, b) or min(a, p, b) < 0:
+                    break
+                amounts.append(b)
+                passed += int(a-p == b)
+            else:
+                matching = [eid for value, eid in totals if value == sum(amounts)]
+                subtype = "outstanding_invoice_candidate" if len(amounts) >= 2 and passed == len(amounts) and matching and len({v for v, _ in totals}) == 1 else "undetermined"
+                checks.append({"table_id": t["id"], "strategy": "invoice_minus_payment", "passed": passed,
+                    "checked": len(amounts), "calculated_sum": str(sum(amounts)), "subtype": subtype,
+                    "printed_total_evidence": [self.expose(i) for i in matching[:3]], "advisory_only": True})
+        return checks
+
+    def call(self, name, args):
+        if not isinstance(args, dict):
+            raise ValueError("Invalid arguments")
+        if name == "inspect_document" and not args:
+            return self.overview()
+        if name == "list_tables" and not args:
+            return self.table_summary()
+        if name == "validate_financials" and not args:
+            return self.financial()[:20]
+        if name == "find_text" and set(args) <= {"query", "page"} and isinstance(args.get("query"), str) and 1 <= len(args["query"].strip()) <= 120:
+            page = args.get("page")
+            if page is not None and (type(page) is not int or page not in {p["page"] for p in self.pages}):
+                raise ValueError("Invalid page")
+            return self.search(args["query"], page)
+        if name == "inspect_table" and set(args) <= {"table_id", "offset"} and isinstance(args.get("table_id"), str):
+            t = self.tables.get(args["table_id"])
+            offset = args.get("offset", 0)
+            if t is not None and type(offset) is int and 0 <= offset <= len(t["rows"]):
+                return {"id": t["id"], "header": [self.expose(i) for i in t["header"][:24]],
+                        "rows": [[self.expose(i) for i in row[:24]] for row in t["rows"][offset:offset+4]], "row_count": len(t["rows"]), "offset": offset}
+        if name == "read_evidence" and set(args) == {"id"} and isinstance(args["id"], str) and args["id"] in self.exposed:
+            return self.expose(args["id"])
+        if name == "select_evidence" and set(args) == {"field", "id"} and isinstance(args["field"], str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_ ]{0,63}", args["field"]) and isinstance(args["id"], str):
+            eid = args["id"]
+            if eid in self.exposed and self.items[eid]["text"].strip() and len(self.items[eid]["text"]) <= 600 and len(self.selected) < 12:
+                value = {"field": args["field"], "source_value": self.items[eid]["text"], "evidence": self.expose(eid), "status": "model_selected_unverified"}
+                if value not in self.selected:
+                    self.selected.append(value)
+                return value
+        raise ValueError("Unknown tool, invalid arguments or unexposed evidence")
