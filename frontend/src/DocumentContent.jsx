@@ -30,12 +30,12 @@ export function contentEvidence(content){
   (content.annotations||[]).forEach((f,i)=>add("annotation:"+i,"annotation",String(f.contents??f.subtype??"Annotation"),boxOf(f.rect||f.bbox),{page,annotation_index:i}));
   return output;
 }
-const rawText=v=>typeof v==="string"?v:"";
+const rawText=v=>typeof v==="string"?v:typeof v==="number"?String(v):"";
 function Table({block}){
   const header=Array.isArray(block.header)?block.header:[];
   const rows=Array.isArray(block.rows)?block.rows:[];
   const render=(cell,i,Tag)=> <Tag key={i} colSpan={Math.max(1,Math.min(100,Number(cell?.colspan??cell?.col_span)||1))} rowSpan={Math.max(1,Math.min(100,Number(cell?.rowspan??cell?.row_span)||1))}>{rawText(cell?.text??cell)}</Tag>;
-  return <div className="native-table-scroll"><table className="native-table">{header.length>0&&<thead><tr>{header.map((c,i)=>render(c,i,"th"))}</tr></thead>}<tbody>{rows.map((row,i)=><tr key={i}>{(Array.isArray(row)?row:[]).map((c,j)=>render(c,j,"td"))}</tr>)}</tbody></table></div>;
+  return <div className="native-table-scroll"><table className="native-table">{header.length>0&&<thead><tr>{header.map((c,i)=>render(c,i,"th"))}</tr></thead>}<tbody>{rows.map((row,i)=><tr key={i}>{(Array.isArray(row)?row:Array.isArray(row?.cells)?row.cells:[]).map((c,j)=>render(c,j,"td"))}</tr>)}</tbody></table></div>;
 }
 export default function DocumentContent({content,jobId,loading,error,onSelect,onPage,pageCount}){
   const [view,setView]=useState("layout");

@@ -5,7 +5,10 @@ export default function MetadataReview({jobId,jobStatus,onSaved}){
   const resource=useResource("/api/jobs/"+jobId+"/metadata");
   const record=resource.data;
   const [values,setValues]=useState({}),[actor,setActor]=useState(""),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
-  useEffect(()=>{if(record){setValues(record.verified||{});setConfirmed(false)}},[record]);
+  useEffect(()=>{if(record){
+    const suggested=Object.fromEntries(fields.flatMap(([k])=>{const c=record.candidates?.fields?.[k]||[];return c.length===1?[[k,c[0].value]]:[]}));
+    setValues(record.version>0?record.verified||{}:suggested);setConfirmed(false)
+  }},[record]);
   const canEdit=["awaiting_review","approved"].includes(jobStatus);
   async function save(e){
     e.preventDefault();setBusy(true);setError("");setNotice("");
@@ -21,9 +24,10 @@ export default function MetadataReview({jobId,jobStatus,onSaved}){
   const status=record.version>0?"Verified values saved":"Not verified";
   return <form className="tab-content metadata-review" onSubmit={save}>
     <h3>Document information · {status}</h3>
-    <p className="notice">Suggestions are extracted from this PDF only. Select or enter values after checking the original document. Leave unknown fields blank; no session-level defaults are applied.</p>
+    <p className="notice">Unique suggestions are prefilled for convenience, not verified. Select or correct values after checking the original document. Leave unknown fields blank; no session-level defaults are applied.</p>
     <small>Detected document type: {record.candidates?.document_type||"unknown"}{record.verified_by?" · Last reviewed by "+record.verified_by:""}</small>
     {observed&&<p className="muted">Observed transaction dates: {observed.earliest} to {observed.latest}. These are not necessarily the accounting period.</p>}
+    <div className="stats-list">{fields.map(([key,title])=><div key={key}><span>{title}</span><strong>{record.verified?.[key]||((candidates[key]||[]).length===1?candidates[key][0].value+" · suggested":"Not identified")}</strong></div>)}</div>
     {fields.map(([key,title])=><div className="metadata-field" key={key}>
       <label>{title}<input disabled={busy||!canEdit} value={values[key]||""} type={["document_date","period_start","period_end"].includes(key)?"date":"text"} pattern={key==="currency"?"[A-Z]{3}":undefined} maxLength={key==="currency"?3:180} onChange={e=>{setValues(v=>({...v,[key]:key==="currency"?e.target.value.toUpperCase():e.target.value}));setConfirmed(false)}}/></label>
       {(candidates[key]||[]).length===0?<small>No explicit candidate detected.</small>:(candidates[key]||[]).map((c,i)=><button type="button" className="metadata-candidate" key={i} disabled={busy||!canEdit} onClick={()=>{setValues(v=>({...v,[key]:c.value}));setConfirmed(false)}}><strong>Use {c.value}</strong><small>Page {c.page} · {c.quote}</small></button>)}
