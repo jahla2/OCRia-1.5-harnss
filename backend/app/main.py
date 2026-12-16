@@ -65,7 +65,7 @@ class DecisionInput(BaseModel):
 
 def create_app(root=None):
     store=Store(root or Path(os.environ.get("OCRIA_STORAGE",str(ROOT/"storage"))))
-    app=FastAPI(title="OCRia Intelligence Studio",version="4.3.0")
+    app=FastAPI(title="OCRia Intelligence Studio",version="4.4.0")
     app.state.store=store
     app.add_middleware(TrustedHostMiddleware,allowed_hosts=["127.0.0.1","localhost"])
 
@@ -259,6 +259,9 @@ def create_app(root=None):
             table["suggested_role"]=roles.get(table["id"])
         result["reconstructed_tables"]=(automatic or {}).get("analysis",{}).get("improvements",{}).get("reconstructed_tables",[])
         result["automatic_analysis_ready"]=automatic is not None
+        improvements=(automatic or {}).get("analysis",{}).get("improvements",{})
+        result["table_regions"]=improvements.get("table_regions",[])
+        result["spatial_diagnostics"]=improvements.get("spatial_diagnostics",[])
         return result
 
     @app.get("/api/jobs/{jid}/pages")
@@ -282,6 +285,7 @@ def create_app(root=None):
         response["reconstructed_tables"]=[t for t in improvements.get("reconstructed_tables",[]) if t["page"]==page_number]
         response["logo_candidates"]=[{k:v for k,v in g.items() if k!="file"} for g in improvements.get("logo_candidates",[]) if g["page"]==page_number]
         response["automatic_analysis_ready"]=automatic is not None
+        response["table_regions"]=[r for r in improvements.get("table_regions",[]) if r["page"]==page_number]
         return response
 
     @app.get("/api/jobs/{jid}/graphics/{graphic_id}")

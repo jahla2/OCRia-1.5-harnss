@@ -3,7 +3,7 @@ import re
 import math
 from decimal import Decimal, InvalidOperation
 
-VERSION = 3
+VERSION = 4
 SCHEMAS = {
     "statement": ("supplier", "customer", "currency", "document_date", "period_start", "period_end", "balance_due"),
     "invoice": ("supplier", "customer", "currency", "document_date", "invoice_number", "due_date", "subtotal", "tax", "total"),
@@ -52,7 +52,9 @@ class Evidence:
         self.blocks = {}
         self.exposed = set()
         self.selected = []
-        self.reconstructions = {t['id']: t for t in (spatial or {}).get('tables', [])}
+        self.spatial = spatial or {}
+        self.reconstructions = {t['id']: t for t in self.spatial.get('tables', [])}
+        self.region_timeout = 20
         self.inspected_reconstructions = set()
         self.selected_tables = []
         self.logo_candidates = (spatial or {}).get('logo_candidates', [])
@@ -91,14 +93,19 @@ class Evidence:
                 "header": ids(table.get("header", []), "header", 0),
                 "rows": [ids(row, "row", i) for i, row in enumerate(table.get("rows", []))],
                 "issues": table.get("issues", [])}
+        self.refresh_reconstructions()
+
+    def refresh_reconstructions(self):
+        self.reconstructions={t["id"]:t for t in self.spatial.get("tables",[])}
+        self.selected_tables[:]=[i for i in self.selected_tables if i in self.reconstructions]
         for table in self.reconstructions.values():
-            for row in [table["header"]]+table["rows"]:
+            for row in [table["header"]]+table["rows"]+[r["items"] for r in table.get("unassigned",[])]:
                 for c in row:
                     for e in c.get("evidence",[]):
                         if e["id"] not in self.items:
-                            self.add(e["id"],table["page"],"pdf_word",e["text"],e["bbox"])
+                            self.add(e["id"],table["page"],table.get("source_kind","derived_word"),e["text"],e["bbox"])
                             self.items[e["id"]]["source"]=e["source"]
-        self._search = [(k, v["text"].casefold()) for k, v in self.items.items() if v["text"]]
+        self._search=[(k,v["text"].casefold()) for k,v in self.items.items() if v["text"]]
 
     def add(self, eid, page, kind, text, box=None):
         if not isinstance(text, str):
@@ -202,6 +209,32 @@ class Evidence:
     def call(self, name, args):
         if not isinstance(args, dict):
             raise ValueError("Invalid arguments")
+        if name == "list_table_regions" and not args:
+            return [{"id":r["id"],"page":r["page"],"bbox":r["bbox"],"kind":r["kind"]} for r in self.spatial.get("regions",[])[:20]]
+        if name == "repair_table_region" and set(args)=={"region_id","strategy"}:
+            rid,strategy=args["region_id"],args["strategy"]
+            if not isinstance(rid,str) or strategy not in ("geometry","alignment","ocr"):
+                raise ValueError("Invalid region repair")
+            repair=self.spatial.get("repair")
+            if not callable(repair) or rid not in {r["id"] for r in self.spatial.get("regions",[])}:
+                raise ValueError("Unknown region")
+            result=repair(rid,strategy,self.region_timeout)
+            self.refresh_reconstructions()
+            return result
+        if name == "validate_table" and set(args)=={"table_id"}:
+            t=self.reconstructions.get(args["table_id"]) if isinstance(args["table_id"],str) else None
+            if t is not None:
+                seen=set();duplicates=0;count=0
+                for row in [t["header"]]+t["rows"]:
+                    for c in row:
+                        for e in c.get("evidence",[]):
+                            count+=1
+                            if e["id"] in seen:duplicates+=1
+                            seen.add(e["id"])
+                return {"table_id":t["id"],"region_id":t.get("region_id"),"rows":len(t["rows"]),
+                        "columns":len(t["columns"]),"assigned_evidence":count,"duplicate_evidence":duplicates,
+                        "unassigned_count":sum(len(r["items"]) for r in t["unassigned"]),
+                        "issues":t["issues"],"status":"review_required"}
         if name in ("inspect_columns", "reconstruct_table") and set(args) == {"table_id"}:
             tid = args["table_id"]
             t = self.reconstructions.get(tid) if isinstance(tid, str) else None

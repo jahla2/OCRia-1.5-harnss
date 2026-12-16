@@ -230,7 +230,7 @@ function App(){
         </div>}
         </>}
       </div>
-      <footer className="main-footer">OCRia Studio v4.3 · Data stays on this machine · Financial consolidation and external reconciliation are not yet implemented.</footer>
+      <footer className="main-footer">OCRia Studio v4.4 · Data stays on this machine · Financial consolidation and external reconciliation are not yet implemented.</footer>
     </main>
   </div>
 }

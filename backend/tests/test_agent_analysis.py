@@ -141,6 +141,39 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(a["model_status"],"grounded_selection")
         self.assertEqual(native,before)
 
+    def test_automatic_repairs_region_even_without_candidates(self):
+        from backend.app.agent_graph import run
+        from backend.app.agent_improvement import enrich
+        from backend.app.spatial_tables import reconstruct_page
+        from backend.tests.test_spatial_reconstruction import fixture as spatial_fixture
+        n,t,m=fixture()
+        for field,value in (("customer","Buyer Ltd"),("currency","NZD"),("document_date","2026-07-31")):
+            m["fields"][field]=[{"value":value,"page":1,"source":{"text_item_index":1},"rule":"fixture"}]
+        m=enrich(n,m)
+        p=spatial_fixture();p["page"]=2;n["pages"].append(p)
+        candidate=reconstruct_page(p)[0];rid="p2:region:test";candidate["region_id"]=rid
+        spatial={"tables":[],"regions":[{"id":rid,"page":2,"bbox":candidate["bbox"],"kind":"unresolved_native_table"}]}
+        repair_calls=[]
+        def repair(region,strategy,timeout):
+            repair_calls.append((region,strategy))
+            spatial["tables"].append(candidate)
+            return {"status":"reconstructed","candidate_ids":[candidate["id"]]}
+        spatial["repair"]=repair
+        calls=[]
+        def provider(model,messages,timeout):
+            calls.append(messages)
+            if len(calls)==1:
+                self.assertIn(rid,messages[1]["content"])
+                names=[("repair_table_region",{"region_id":rid,"strategy":"geometry"})]
+            else:
+                names=[("validate_table",{"table_id":candidate["id"]}),("reconstruct_table",{"table_id":candidate["id"]}),("submit_table",{"table_id":candidate["id"]})]
+            return {"message":{"tool_calls":[{"function":{"name":name,"arguments":args}} for name,args in names]}}
+        before=copy.deepcopy(n)
+        a=run(n,t,m,mode="automatic",provider=provider,spatial=spatial)
+        self.assertEqual(repair_calls,[(rid,"geometry")])
+        self.assertEqual(a["selected_tables"],[candidate["id"]])
+        self.assertEqual(n,before)
+
     def test_automatic_timeout_keeps_rules(self):
         from backend.app.agent_graph import run
         def timeout(*args):

@@ -48,8 +48,8 @@ function ReconstructedTable({table,select}){
     <button className="field-button source-value" onClick={()=>select("spatial:"+table.id+":"+section+":"+i+":"+j)}>{cell.text}</button>:
     <span className="source-value">{cell.text||"—"}</span>}</Tag>;
   return <article className="document-block">
-    <div className="block-title"><span>{table.role==="remittance_candidate"?"Separate remittance section":"Reconstructed transaction table"}</span>
-      <small>{table.rows.length} rows · {table.source_kind==="pdf_words"?"Digital PDF word evidence":"Native text evidence"}</small></div>
+    <div className="block-title"><span>{table.role==="remittance_candidate"?"Separate remittance section":table.role==="transaction_candidate"?"Reconstructed transaction table":"Reconstructed table"}</span>
+      <small>{table.rows.length} rows · {table.source_kind==="pdf_words"?"Digital PDF word evidence":table.source_kind==="region_ocr"?"Targeted OCR word evidence":"Native text evidence"}</small></div>
     <div className="native-table-scroll"><table className="native-table"><thead><tr>{table.header.map((c,j)=>render(c,"header",0,j,"th"))}</tr></thead>
       <tbody>{table.rows.map((row,i)=><tr key={i}>{row.map((c,j)=>render(c,"row",i,j,"td"))}</tr>)}</tbody></table></div>
     {table.issues?.length>0&&<p className="notice">Review: {table.issues.map(label).join(", ")}.</p>}
@@ -85,6 +85,7 @@ export default function DocumentContent({content,jobId,loading,error,onSelect,on
     {view==="layout"&&<>
       <p className="muted">Derived tables are separate from immutable native blocks and financial approval. Click reconstructed cells to locate observed evidence.</p>
       {!content.automatic_analysis_ready&&<p className="notice">Waiting for automatic spatial analysis.</p>}
+      {content.automatic_analysis_ready&&!reconstructed.length&&<p className="notice">No derived table candidate was produced. The original layout below is uncorrected; inspect Agent analysis for repair diagnostics.</p>}
       {reconstructed.filter(t=>matches(JSON.stringify(t))).map(t=><ReconstructedTable key={t.id} table={t} select={select}/>)}
       <details open={!reconstructed.length}><summary>Original native layout ({blocks.length} blocks)</summary>
       {blocks.filter(b=>matches(JSON.stringify(b))).map((b,i)=>{const index=blocks.indexOf(b);return <article className="document-block" key={index}><button className="block-title" onClick={()=>select("block:"+index)}><span>{label(b.kind||"block")}</span><small>Block {index+1} · locate source</small></button>{Array.isArray(b.rows)?<Table block={b}/>:<p className="native-text">{rawText(b.text)||((b.lines||[]).map(l=>typeof l==="string"?l:rawText(l?.text)).join("\n"))||"No block text; see source geometry."}</p>}</article>})}

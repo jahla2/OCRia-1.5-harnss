@@ -84,7 +84,7 @@ def execute(store,jid,prompt="",mode="fast",model=None,kind="prompt",native=None
         enhanced,added=suggestions(metadata,analysis)
         analysis["improvements"]={"metadata":enhanced,"added_model_candidates":added,"table_roles":table_roles(analysis),
                                   "reconstructed_tables":spatial["tables"],"logo_candidates":spatial["logo_candidates"],
-                                  "spatial_diagnostics":spatial["diagnostics"],"spatial_elapsed_ms":spatial["elapsed_ms"]}
+                                  "spatial_diagnostics":spatial["diagnostics"],"table_regions":spatial.get("regions",[]),"spatial_elapsed_ms":spatial["elapsed_ms"]}
     rid=hashlib.sha256(f"{jid}:{result['native_sha256']}:{result['revision_hash']}:{VERSION}:{analysis['config_signature']}:{analysis['retry_attempt']}:auto".encode()).hexdigest() if kind=="automatic" else uid()
     with store.connection() as c:
         c.execute("BEGIN IMMEDIATE")
