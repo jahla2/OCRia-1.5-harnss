@@ -18,10 +18,11 @@ function Report({record,onSelect}){
   const a=record?.analysis;
   if(!a)return null;
   const o=a.overview||{};
+  const success=(a.trace||[]).some(t=>t.tool==="ollama_chat"&&t.status==="ok");
   return <div className="agent-report">
     <div className="agent-kpis"><div><small>Analysis type</small><strong>{label(o.document_type)}</strong></div><div><small>Evidence items</small><strong>{o.evidence_count??"—"}</strong></div><div><small>Analysis time</small><strong>{a.elapsed_ms} ms</strong></div></div>
     <p className="muted">{o.pages} pages · {o.table_count} tables · {o.images} image references · {a.model_rounds} model rounds · {a.model_tool_calls} model tool calls</p>
-    <div className="quality-card"><strong>Automatic extraction · {label(a.model_status)}</strong><small>{a.model_rounds?"Local model used for unresolved fields.":"No successful model request recorded."} Original evidence is preserved.</small></div>
+    <div className="quality-card"><strong>Automatic extraction · {label(a.model_status)}</strong><small>{success?"Local model responded. Inspect tool trace for accepted calls.":"No successful model request recorded."} Original evidence is preserved.</small></div>
     {["timeout","unavailable","http_error","invalid_response","budget_reached","model_busy","no_grounded_selection"].includes(a.model_status)&&<p className="notice">Automatic model enrichment was incomplete. Deterministic extraction remains available; unresolved fields require review.</p>}
     <h3>Schema and extraction candidates</h3>
     <div className="chips">{(o.schema_fields||[]).map(f=><span key={f}>{label(f)}</span>)}</div>
@@ -29,6 +30,11 @@ function Report({record,onSelect}){
     {(o.fields_without_unique_candidate||[]).length>0&&<p className="notice">Missing or ambiguous candidates: {o.fields_without_unique_candidate.map(label).join(", ")}.</p>}
     <h3>Accepted automatic model suggestions</h3>
     {a.improvements?.added_model_candidates?.length?a.improvements.added_model_candidates.map((s,i)=><div className="quality-card" key={i}><small>{label(s.field)} · unverified suggestion</small><strong>{s.candidate.value}</strong>{s.candidate.evidence.map(e=><EvidenceButton key={e.id} item={e} onSelect={onSelect}/>)}</div>):<p className="muted">No additional accepted model suggestions. Existing source candidates are retained.</p>}
+    <p className="muted">Model: {a.model||"rules only"} · Context: {a.runtime_options?.num_ctx??"—"} · GPU: {a.runtime_options?.num_gpu===undefined?"automatic":a.runtime_options.num_gpu}</p>
+    <h3>Spatial reconstruction</h3>
+    <p className="muted">{a.improvements?.reconstructed_tables?.length||0} derived table candidates · {a.selected_tables?.length||0} model-selected candidates · {a.improvements?.logo_candidates?.length||0} header graphic candidates</p>
+    {(a.improvements?.reconstructed_tables||[]).map(t=><div className="quality-card" key={t.id}><strong>{label(t.role)}</strong><small>{t.rows.length} rows · {label(t.source_kind)} · {t.issues.length?t.issues.map(label).join(", "):"No structural issues recorded"}</small>{t.header.map((c,i)=>c.bbox&&<EvidenceButton key={i} item={{id:t.id+":header:"+i,page:t.page,text:c.text,bbox:c.bbox}} onSelect={onSelect}/>)}</div>)}
+    {(a.improvements?.spatial_diagnostics||[]).map((d,i)=><div className="quality-card" key={"spatial-diagnostic-"+i}><small>{d.page?"Page "+d.page+" · ":""}{label(d.stage)} · {label(d.status)}{d.error_code?" · "+d.error_code:""}</small></div>)}
     <h3>Table understanding</h3>{(a.improvements?.table_roles||[]).map(t=><div className="quality-card" key={t.table_id}><strong>{label(t.role)}</strong><small>{t.table_id} · suggested</small>{t.headings.map(e=><EvidenceButton key={e.id} item={e} onSelect={onSelect}/>)}</div>)}
     <h3>Source tables</h3>
     {(a.tables||[]).map(t=><details className="quality-card" key={t.id}><summary>{t.id} · page {t.page} · {t.rows} rows</summary>{t.headings.map(e=><EvidenceButton item={e} key={e.id} onSelect={onSelect}/>)}<small>{t.issues.join(", ")}</small></details>)}
@@ -40,8 +46,13 @@ function Report({record,onSelect}){
 }
 export default function AgentAnalysis({jobId,onSelect}){
   const data=useResource("/api/jobs/"+jobId+"/agent-analysis",2500);
+  const health=useResource("/api/agent/health",10000);
   return <div className="tab-content agent-analysis">
     <h3>Automatic document intelligence</h3>
+    <div className="quality-card"><strong>Ollama · {label(health.data?.status||"checking")}</strong>
+      <small>{health.data?.model||"—"} · {health.data?.model_installed===true?"installed":health.data?.model_installed===false?"not installed":"installation unverified"} · GPU {health.data?.gpu_mode||"unknown"}</small>
+      {health.data?.loaded_models?.length>0&&<small>Loaded: {health.data.loaded_models.map(m=>m.name||m.model).join(", ")}</small>}
+      {health.error&&<small>{health.error}</small>}</div>
     <p className="notice">Runs automatically after OCR. The agent inspects native evidence, selects tools for unresolved fields and saves suggested improvements. No user prompt or analysis button is required.</p>
     {data.error&&<p className="error">{data.error}</p>}
     {!data.data?.automatic&&!data.error&&<p className="muted">Waiting for the processing worker to complete automatic enrichment. Older documents are analyzed from saved OCR evidence when the worker is idle.</p>}

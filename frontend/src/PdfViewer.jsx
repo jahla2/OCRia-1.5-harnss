@@ -130,7 +130,7 @@ export default function PdfViewer({documentId,pages,rows,documentEvidence,select
         {canDraw&&!capture&&<svg className="evidence-layer" viewBox={"0 0 "+native.width+" "+native.height} preserveAspectRatio="none" aria-label="Extracted source evidence">
           {visible.map(e=>{const b=e.field.bbox;const chosen=e.key===selected?.key;
             return <rect key={e.key} x={b[0]} y={b[1]} width={b[2]-b[0]} height={b[3]-b[1]}
-              className={(e.field.evidence_status==="shared_source_span"?"coarse-box":"exact-box")+(chosen?" chosen-box":"")}
+              className={(["shared_source_span","fragment_union"].includes(e.field.evidence_status)?"coarse-box":"exact-box")+(chosen?" chosen-box":"")}
               data-selected={chosen} onClick={()=>onSelect(e.row,e.role)}><title>{label(e.role)+": "+e.field.text}</title></rect>
           })}
         </svg>}
@@ -145,6 +145,6 @@ export default function PdfViewer({documentId,pages,rows,documentEvidence,select
     {selected&&<div className="evidence-details"><span className="eyebrow">SELECTED FIELD</span><strong>{label(selected.role)} · {selected.field.text}</strong>
       <small>{label(selected.field.evidence_status)} · page {selected.row.page}</small>
       <code>{JSON.stringify(selected.field.source??{})}</code>
-      {selected.field.evidence_status==="shared_source_span"&&<small>Box covers a source span, not an exact individual value.</small>}</div>}
+      {["shared_source_span","fragment_union"].includes(selected.field.evidence_status)&&<small>Box covers the observed source span or union of fragments, not an independently verified word box.</small>}</div>}
   </section>;
 }

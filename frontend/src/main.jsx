@@ -107,10 +107,10 @@ function App(){
   const result=useResource(jid&&ready?"/api/jobs/"+jid+"/results":null);
   useEffect(()=>{if(jid&&ready)result.refresh()},[jid,job.data?.status,ready,result.refresh]);
   const geometry=useResource(jid&&result.data?"/api/jobs/"+jid+"/pages":null);
-  const pageContent=useResource(jid&&result.data&&tab==="document"?"/api/jobs/"+jid+"/pages/"+page+"/content":null);
+  const pageContent=useResource(jid&&result.data&&tab==="document"?"/api/jobs/"+jid+"/pages/"+page+"/content":null,2500,true);
   const wholeEvidence=useMemo(()=>contentEvidence(pageContent.data),[pageContent.data]);
   const [showFinancial,setShowFinancial]=useState(false);
-  const sourceData=useResource(jid&&result.data?"/api/jobs/"+jid+"/source-tables":null);
+  const sourceData=useResource(jid&&result.data?"/api/jobs/"+jid+"/source-tables":null,2500,true);
   const sourceBoxes=useMemo(()=>sourceEvidence(sourceData.data,page),[sourceData.data,page]);
   const events=useResource(jid?"/api/jobs/"+jid+"/events":null,tab==="activity"?1500:5000);
   const canonical=result.data?.canonical;
@@ -230,7 +230,7 @@ function App(){
         </div>}
         </>}
       </div>
-      <footer className="main-footer">OCRia Studio v4.2 · Data stays on this machine · Financial consolidation and external reconciliation are not yet implemented.</footer>
+      <footer className="main-footer">OCRia Studio v4.3 · Data stays on this machine · Financial consolidation and external reconciliation are not yet implemented.</footer>
     </main>
   </div>
 }

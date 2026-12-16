@@ -90,5 +90,26 @@
     "ai_threads": 4,
     "ai_max_tokens": 128,
     "ai_max_chars": 6000
+  },
+  "studio_agent": {
+    "enabled": true,
+    "model": "qwen3.5:0.8b",
+    "allowed_models": [
+      "qwen3.5:0.8b",
+      "qwen3.5:2b",
+      "qwen3.5:9b"
+    ],
+    "num_ctx": 8192,
+    "num_predict": 512,
+    "num_thread": 4,
+    "num_gpu": null,
+    "max_rounds": 3,
+    "automatic_rounds": 3,
+    "max_calls": 6,
+    "timeout_seconds": 30,
+    "budget_seconds": 45,
+    "keep_alive": "30m",
+    "temperature": 0,
+    "think": false
   }
 }

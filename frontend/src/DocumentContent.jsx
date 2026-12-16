@@ -19,12 +19,18 @@ export function contentEvidence(content){
   const output=[];
   function add(id,kind,text,bbox,source){
     if(!bbox)return;
-    const row={page,key:"document:"+page+":"+id,fields:{[kind]:{text,bbox,source,evidence_status:"native_document_content"}}};
+    const row={page,key:"document:"+page+":"+id,fields:{[kind]:{text,bbox,source,evidence_status:kind==="derived_cell"?(Object.keys(source||{}).some(k=>k.endsWith("_indices"))?"fragment_union":"derived_source_geometry"):kind==="graphic_candidate"?"original_graphic_region":"native_document_content"}}};
     output.push({key:row.key+":"+kind,row,role:kind,field:row.fields[kind]});
   }
   (content.text_items||[]).forEach((item,i)=>add("text:"+i,"text",item.text||"",boxOf(item.bbox||item),{page,text_item_index:i}));
   (content.blocks||[]).forEach((block,i)=>add("block:"+i,block.kind||"block",block.text||"Layout block",boxOf(block.bbox),{page,block_index:i}));
   (content.images||[]).forEach(image=>add("image:"+image.index,"image",image.name||"Embedded image",boxOf(image.bbox),{page,image_index:image.index}));
+  for(const table of content.reconstructed_tables||[]){
+    for(const [section,rows] of [["header",[table.header]],["row",table.rows||[]],["unassigned",(table.unassigned||[]).map(r=>r.items)]]){
+      rows.forEach((row,i)=>(row||[]).forEach((c,j)=>add("spatial:"+table.id+":"+section+":"+i+":"+j,"derived_cell",c.text,boxOf(c.bbox),c.source)));
+    }
+  }
+  (content.logo_candidates||[]).forEach(g=>add("graphic:"+g.id,"graphic_candidate","Header graphic candidate",boxOf(g.bbox),{page,graphic_id:g.id}));
   (content.vector_graphics?.shapes||[]).forEach((shape,i)=>add("shape:"+i,"vector_shape","Vector shape",boxOf(shape.bbox),{page,shape_index:i}));
   (content.form_fields||[]).forEach((f,i)=>add("form:"+i,"form_field",String(f.value??f.name??"Form field"),boxOf(f.rect||f.bbox),{page,form_field_index:i}));
   (content.annotations||[]).forEach((f,i)=>add("annotation:"+i,"annotation",String(f.contents??f.subtype??"Annotation"),boxOf(f.rect||f.bbox),{page,annotation_index:i}));
@@ -37,6 +43,29 @@ function Table({block}){
   const render=(cell,i,Tag)=> <Tag key={i} colSpan={Math.max(1,Math.min(100,Number(cell?.colspan??cell?.col_span)||1))} rowSpan={Math.max(1,Math.min(100,Number(cell?.rowspan??cell?.row_span)||1))}>{rawText(cell?.text??cell)}</Tag>;
   return <div className="native-table-scroll"><table className="native-table">{header.length>0&&<thead><tr>{header.map((c,i)=>render(c,i,"th"))}</tr></thead>}<tbody>{rows.map((row,i)=><tr key={i}>{(Array.isArray(row)?row:Array.isArray(row?.cells)?row.cells:[]).map((c,j)=>render(c,j,"td"))}</tr>)}</tbody></table></div>;
 }
+function ReconstructedTable({table,select}){
+  const render=(cell,section,i,j,Tag)=> <Tag key={j}>{cell.bbox?
+    <button className="field-button source-value" onClick={()=>select("spatial:"+table.id+":"+section+":"+i+":"+j)}>{cell.text}</button>:
+    <span className="source-value">{cell.text||"—"}</span>}</Tag>;
+  return <article className="document-block">
+    <div className="block-title"><span>{table.role==="remittance_candidate"?"Separate remittance section":"Reconstructed transaction table"}</span>
+      <small>{table.rows.length} rows · {table.source_kind==="pdf_words"?"Digital PDF word evidence":"Native text evidence"}</small></div>
+    <div className="native-table-scroll"><table className="native-table"><thead><tr>{table.header.map((c,j)=>render(c,"header",0,j,"th"))}</tr></thead>
+      <tbody>{table.rows.map((row,i)=><tr key={i}>{row.map((c,j)=>render(c,"row",i,j,"td"))}</tr>)}</tbody></table></div>
+    {table.issues?.length>0&&<p className="notice">Review: {table.issues.map(label).join(", ")}.</p>}
+    {(table.unassigned||[]).map((entry,i)=><div key={i} className="notice">Unassigned evidence · row {entry.row_index+1}: {entry.items.map((c,j)=>
+      <button key={j} className="field-button source-value" onClick={()=>select("spatial:"+table.id+":unassigned:"+i+":"+j)}>{c.text}</button>)}</div>)}
+  </article>;
+}
+function GraphicCandidates({graphics,jobId,select}){
+  if(!graphics.length)return null;
+  return <><h3>Header graphic / logo candidates</h3><p className="muted">Cropped directly from the original PDF. Verify the complete logo visually.</p>
+    <div className="image-grid">{graphics.map(g=><article className="image-card" key={g.id}>
+      <img loading="lazy" src={"/api/jobs/"+jobId+"/graphics/"+g.id} alt="Original header graphic candidate"/>
+      <button className="text-item" onClick={()=>select("graphic:"+g.id)}>Locate candidate<small>{g.width} × {g.height} px</small></button>
+      <a download={"graphic-"+g.id+".png"} href={"/api/jobs/"+jobId+"/graphics/"+g.id}>Download crop</a>
+    </article>)}</div></>;
+}
 export default function DocumentContent({content,jobId,loading,error,onSelect,onPage,pageCount}){
   const [view,setView]=useState("layout");
   const [query,setQuery]=useState("");
@@ -46,7 +75,7 @@ export default function DocumentContent({content,jobId,loading,error,onSelect,on
   if(!content)return <div className="empty">{loading?"Loading document content…":"Complete processing to view document content."}</div>;
   const select=(id)=>{const e=byKey.get("document:"+content.page+":"+id);if(e)onSelect(e.row,e.role)};
   const matches=t=>!query.trim()||String(t??"").toLowerCase().includes(query.trim().toLowerCase());
-  const items=content.text_items||[],blocks=content.blocks||[],images=content.images||[];
+  const items=content.text_items||[],blocks=content.blocks||[],images=content.images||[],reconstructed=content.reconstructed_tables||[],graphics=content.logo_candidates||[];
   const raw=rawText(content.text)||items.map(i=>rawText(i.text)).join("\n");
   return <div className="tab-content full-content">
     <div className="document-summary"><div><h3>Whole document extraction</h3><p className="muted">Page {content.page} of {pageCount||"—"} · Native content, independent of financial validation</p></div><div className="button-row"><button className="small-button" disabled={content.page<=1} onClick={()=>onPage(content.page-1)}>Previous</button><button className="small-button" disabled={content.page>=pageCount} onClick={()=>onPage(content.page+1)}>Next</button></div></div>
@@ -54,16 +83,21 @@ export default function DocumentContent({content,jobId,loading,error,onSelect,on
     <div className="content-switch">{[["layout","Layout"],["text","Full text"],["items","Text evidence"],["images","Images & graphics"],["metadata","Metadata"]].map(([k,v])=><button key={k} className={"small-button "+(view===k?"content-active":"")} onClick={()=>setView(k)}>{v}</button>)}</div>
     {view!=="metadata"&&view!=="images"&&<input aria-label="Search page content" placeholder="Filter text, headings and blocks…" value={query} onChange={e=>setQuery(e.target.value)}/>}
     {view==="layout"&&<>
-      <p className="muted">Native block order is retained. Text evidence below includes items not assigned to any block. Header/footer labels are shown when supplied by the parser, not guessed.</p>
+      <p className="muted">Derived tables are separate from immutable native blocks and financial approval. Click reconstructed cells to locate observed evidence.</p>
+      {!content.automatic_analysis_ready&&<p className="notice">Waiting for automatic spatial analysis.</p>}
+      {reconstructed.filter(t=>matches(JSON.stringify(t))).map(t=><ReconstructedTable key={t.id} table={t} select={select}/>)}
+      <details open={!reconstructed.length}><summary>Original native layout ({blocks.length} blocks)</summary>
       {blocks.filter(b=>matches(JSON.stringify(b))).map((b,i)=>{const index=blocks.indexOf(b);return <article className="document-block" key={index}><button className="block-title" onClick={()=>select("block:"+index)}><span>{label(b.kind||"block")}</span><small>Block {index+1} · locate source</small></button>{Array.isArray(b.rows)?<Table block={b}/>:<p className="native-text">{rawText(b.text)||((b.lines||[]).map(l=>typeof l==="string"?l:rawText(l?.text)).join("\n"))||"No block text; see source geometry."}</p>}</article>})}
       {!blocks.length&&<p className="notice">No layout blocks returned. Complete native page text is available below.</p>}
-      <details open><summary>Complete page text (including non-table content)</summary><pre className="full-text">{query?raw.split("\n").filter(matches).join("\n"):raw}</pre></details>
+      </details>
+      <details open={!reconstructed.length}><summary>Complete page text (including non-table content)</summary><pre className="full-text">{query?raw.split("\n").filter(matches).join("\n"):raw}</pre></details>
       <details><summary>All native text items ({items.length}) — includes unassigned text</summary><div className="text-evidence-list">{items.map((item,i)=>({item,i})).filter(({item})=>matches(item.text)).map(({item,i})=><button key={i} className="text-item" onClick={()=>select("text:"+i)}><span>{rawText(item.text)||"Empty text item"}</span><small>#{i+1}</small></button>)}</div></details>
+      <GraphicCandidates graphics={graphics} jobId={jobId} select={select}/>
       <h3>Embedded images</h3><ImageGrid images={images} jobId={jobId} select={select}/>
     </>}
     {view==="text"&&<pre className="full-text">{query?raw.split("\n").filter(matches).join("\n"):raw||"No text returned."}</pre>}
     {view==="items"&&<div className="text-evidence-list">{items.map((item,i)=>({item,i})).filter(({item})=>matches(item.text)).map(({item,i})=><button key={i} className="text-item" onClick={()=>select("text:"+i)}><span>{rawText(item.text)||"Empty text item"}</span><small>#{i+1}{boxOf(item.bbox||item)?" · locate source": " · no geometry"}</small></button>)}</div>}
-    {view==="images"&&<><ImageGrid images={images} jobId={jobId} select={select}/>
+    {view==="images"&&<><GraphicCandidates graphics={graphics} jobId={jobId} select={select}/><ImageGrid images={images} jobId={jobId} select={select}/>
       <p className="muted">Embedded raster images are separate from vector artwork. Use Capture region in the original PDF viewer to download a logo or illustration that is vector artwork or part of a scanned page.</p>
       {content.image_error_count>0&&<p className="notice">Image decode errors reported for this document: {content.image_error_count}</p>}
       <h3>Vector artwork</h3><p>{content.vector_graphics?.shapes?.length??0} shapes · {content.vector_graphics?.lines?.length??0} lines</p>

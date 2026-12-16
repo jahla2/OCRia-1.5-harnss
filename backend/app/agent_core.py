@@ -3,7 +3,7 @@ import re
 import math
 from decimal import Decimal, InvalidOperation
 
-VERSION = 2
+VERSION = 3
 SCHEMAS = {
     "statement": ("supplier", "customer", "currency", "document_date", "period_start", "period_end", "balance_due"),
     "invoice": ("supplier", "customer", "currency", "document_date", "invoice_number", "due_date", "subtotal", "tax", "total"),
@@ -44,7 +44,7 @@ def money(value):
 
 
 class Evidence:
-    def __init__(self, native, tables, metadata):
+    def __init__(self, native, tables, metadata, spatial=None):
         self.items = {}
         self.tables = {}
         self.metadata = metadata
@@ -52,6 +52,10 @@ class Evidence:
         self.blocks = {}
         self.exposed = set()
         self.selected = []
+        self.reconstructions = {t['id']: t for t in (spatial or {}).get('tables', [])}
+        self.inspected_reconstructions = set()
+        self.selected_tables = []
+        self.logo_candidates = (spatial or {}).get('logo_candidates', [])
         self.allowed_fields = None
         self._search = []
         for p in native.get("pages", []):
@@ -87,6 +91,13 @@ class Evidence:
                 "header": ids(table.get("header", []), "header", 0),
                 "rows": [ids(row, "row", i) for i, row in enumerate(table.get("rows", []))],
                 "issues": table.get("issues", [])}
+        for table in self.reconstructions.values():
+            for row in [table["header"]]+table["rows"]:
+                for c in row:
+                    for e in c.get("evidence",[]):
+                        if e["id"] not in self.items:
+                            self.add(e["id"],table["page"],"pdf_word",e["text"],e["bbox"])
+                            self.items[e["id"]]["source"]=e["source"]
         self._search = [(k, v["text"].casefold()) for k, v in self.items.items() if v["text"]]
 
     def add(self, eid, page, kind, text, box=None):
@@ -191,6 +202,27 @@ class Evidence:
     def call(self, name, args):
         if not isinstance(args, dict):
             raise ValueError("Invalid arguments")
+        if name in ("inspect_columns", "reconstruct_table") and set(args) == {"table_id"}:
+            tid = args["table_id"]
+            t = self.reconstructions.get(tid) if isinstance(tid, str) else None
+            if t is not None:
+                self.inspected_reconstructions.add(tid)
+                summary = {"table_id":tid,"page":t["page"],"role":t["role"],"columns":t["columns"],
+                           "rows":len(t["rows"]),"issues":t["issues"],"status":"derived_candidate"}
+                if name == "reconstruct_table":
+                    summary["sample"] = [[{"text":c["text"][:100],"bbox":c["bbox"],
+                                           "evidence":[self.expose(e["id"]) for e in c.get("evidence",[])[:4]]}
+                                          for c in row] for row in t["rows"][:2]]
+                return summary
+        if name == "submit_table" and set(args) == {"table_id"}:
+            tid = args["table_id"]
+            if isinstance(tid,str) and tid in self.inspected_reconstructions and tid in self.reconstructions:
+                t = self.reconstructions[tid]
+                if tid not in self.selected_tables:
+                    self.selected_tables.append(tid)
+                return {"table_id":tid,"status":"model_selected_candidate","review_required":t["review_required"]}
+        if name == "inspect_logo_candidates" and not args:
+            return [{k:v for k,v in c.items() if k!="file"} for c in self.logo_candidates[:4]]
         if name == "inspect_document" and not args:
             return self.overview()
         if name == "list_tables" and not args:

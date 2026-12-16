@@ -115,6 +115,32 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(updated["fields"]["supplier"][0]["value"],"Alpha Ltd")
         self.assertEqual(len(added),1)
 
+    def test_spatial_task_invokes_model_even_with_complete_metadata(self):
+        from backend.app.agent_graph import run
+        from backend.app.agent_improvement import enrich
+        from backend.app.spatial_tables import reconstruct_page
+        from backend.tests.test_spatial_reconstruction import fixture as spatial_fixture
+        n,t,m=fixture()
+        for field,value in (("customer","Buyer Ltd"),("currency","NZD"),("document_date","2026-07-31")):
+            m["fields"][field]=[{"value":value,"page":1,"source":{"text_item_index":1},"rule":"fixture"}]
+        m=enrich(n,m)
+        p=spatial_fixture();native=copy.deepcopy(n)
+        # Preserve original metadata evidence and expose a second page with broken geometry.
+        p["page"]=2;native["pages"].append(p)
+        spatial={"tables":reconstruct_page(p)}
+        tid=spatial["tables"][0]["id"]
+        def provider(model,messages,timeout):
+            assert "spatial candidates" in messages[1]["content"]
+            return {"message":{"tool_calls":[
+                {"function":{"name":"reconstruct_table","arguments":{"table_id":tid}}},
+                {"function":{"name":"submit_table","arguments":{"table_id":tid}}}]}}
+        before=copy.deepcopy(native)
+        a=run(native,t,m,mode="automatic",provider=provider,spatial=spatial)
+        self.assertEqual(a["requested_fields"],[])
+        self.assertEqual(a["selected_tables"],[tid])
+        self.assertEqual(a["model_status"],"grounded_selection")
+        self.assertEqual(native,before)
+
     def test_automatic_timeout_keeps_rules(self):
         from backend.app.agent_graph import run
         def timeout(*args):

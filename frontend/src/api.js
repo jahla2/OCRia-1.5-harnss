@@ -19,7 +19,7 @@ export function post(path,body) {
 
 // Sequential polling, abort on resource changes, keep previously loaded data
 // on transient errors. Never display a previous document under a new ID.
-export function useResource(path,interval=0) {
+export function useResource(path,interval=0,untilReady=false) {
   const [state,setState]=useState({path:null,data:null,error:null,loading:false});
   const [generation,setGeneration]=useState(0);
   const refresh=useCallback(()=>setGeneration(v=>v+1),[]);
@@ -29,17 +29,19 @@ export function useResource(path,interval=0) {
     const controller=new AbortController();
     setState(s=>s.path===path?{...s,loading:!s.data,error:null}:{path,data:null,error:null,loading:true});
     async function load(){
+      let completed=false;
       try{
         const data=await request(path,{signal:controller.signal});
+        completed=untilReady&&data?.automatic_analysis_ready===true;
         if(alive)setState({path,data,error:null,loading:false});
       }catch(error){
         if(alive)setState(s=>({path,data:s.path===path?s.data:null,error:error.message,loading:false}));
       }finally{
-        if(alive&&interval)timer=setTimeout(load,interval);
+        if(alive&&interval&&!completed)timer=setTimeout(load,interval);
       }
     }
     load();
     return()=>{alive=false;clearTimeout(timer);controller.abort();};
-  },[path,interval,generation]);
+  },[path,interval,generation,untilReady]);
   return {...(state.path===path&&path?state:{data:null,error:null,loading:!!path}),refresh};
 }

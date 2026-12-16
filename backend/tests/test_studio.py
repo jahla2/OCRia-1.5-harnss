@@ -284,6 +284,41 @@ class WorkflowTests(unittest.TestCase):
         with self.store.connection() as c:
             self.assertEqual(c.execute("SELECT count(*) FROM agent_runs WHERE job_id=?",(self.jid,)).fetchone()[0],0)
 
+    def test_spatial_artifact_api_preserves_native_and_financial_revision(self):
+        import json
+        from unittest.mock import patch
+        from backend.app.agent_service import execute,pending_automatic
+        from backend.tests.test_spatial_reconstruction import fixture
+        self.assertEqual(self.run_worker(FakeProcessing(self.store))["status"],"awaiting_review")
+        artifact=self.store.artifacts(self.jid)/"native.json"
+        artifact.write_text(json.dumps({"pages":[fixture()]}),encoding="utf-8")
+        original=artifact.read_bytes()
+        with self.store.connection() as c:
+            c.execute("UPDATE results SET native_sha256=? WHERE job_id=?",(hashlib.sha256(original).hexdigest(),self.jid))
+        before=self.store.result(self.jid)
+        with patch("backend.app.agent_graph.ollama_chat",side_effect=OSError("offline")):
+            automatic=execute(self.store,self.jid,kind="automatic")
+        self.assertEqual(self.store.result(self.jid),before)
+        self.assertEqual(artifact.read_bytes(),original)
+        base=f"/api/jobs/{self.jid}"
+        page=self.client.get(base+"/pages/1/content").json()
+        self.assertTrue(page["automatic_analysis_ready"])
+        self.assertEqual(page["reconstructed_tables"][0]["rows"][1][0]["text"],"03/07/24")
+        self.assertEqual(page["blocks"][0]["rows"][0][0]["text"],"29/07/24 03/07/24 INVOICE")
+        tables=self.client.get(base+"/source-tables").json()
+        self.assertTrue(tables["reconstructed_tables"])
+        self.assertEqual(self.client.get(base+"/graphics/invalid").status_code,404)
+        # An unavailable model gets one delayed retry, never an immediate loop.
+        self.assertIsNone(pending_automatic(self.store))
+        with self.store.connection() as c:
+            c.execute("UPDATE agent_runs SET created_at='2000-01-01T00:00:00+00:00' WHERE id=?",(automatic["id"],))
+        self.assertEqual(pending_automatic(self.store),self.jid)
+        with patch("backend.app.agent_graph.ollama_chat",side_effect=OSError("offline")):
+            retried=execute(self.store,self.jid,kind="automatic")
+        self.assertNotEqual(retried["id"],automatic["id"])
+        self.assertEqual(retried["analysis"]["retry_attempt"],1)
+        self.assertIsNone(pending_automatic(self.store))
+
     def test_hard_approval_blocker(self):
         from backend.app.policy import approval_blockers
         self.assertIn("unsupported_statement",approval_blockers({"classification":{"type":"invoice"}}))

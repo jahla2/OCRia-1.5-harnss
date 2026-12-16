@@ -1,0 +1,46 @@
+"""Loopback-only Ollama tool protocol; independent of graph and worker."""
+import json
+import urllib.request
+from .agent_settings import settings,options
+
+def tool(name,description,properties=None,required=None):
+    return {"type":"function","function":{"name":name,"description":description,
+            "parameters":{"type":"object","properties":properties or {},"required":required or [],"additionalProperties":False}}}
+
+S={"type":"string"}
+I={"type":"integer"}
+TOOLS=[
+    tool("inspect_document","Get document type, schema fields and grounded metadata candidates"),
+    tool("list_tables","List actual table IDs, source column headings and row counts"),
+    tool("find_text","Find exact text in the current document",{"query":S,"page":I},["query"]),
+    tool("inspect_table","Read up to four original rows starting at offset",{"table_id":S,"offset":I},["table_id"]),
+    tool("inspect_layout","Read native layout blocks in source order, 12 blocks per call",{"page":I,"offset":I},["page"]),
+    tool("get_region","Read native evidence inside a top-left PDF point rectangle [x1,y1,x2,y2]",{"page":I,"bbox":{"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4}},["page","bbox"]),
+    tool("read_evidence","Read a previously exposed evidence ID",{"id":S},["id"]),
+    tool("validate_financials","Advisory invoice-minus-payment checks using original source cells"),
+    tool("inspect_columns","Inspect observed column intervals and reconstruction issues for a derived table candidate",{"table_id":S},["table_id"]),
+    tool("reconstruct_table","Retrieve a deterministic row/column repair candidate and its source evidence sample; no original values are modified",{"table_id":S},["table_id"]),
+    tool("submit_table","Select a previously inspected reconstruction candidate for display; does not approve financial results",{"table_id":S},["table_id"]),
+    tool("inspect_logo_candidates","Inspect header graphic candidates cropped from the original PDF; not confirmed logos"),
+    tool("select_evidence","Select an exposed ID for a requested field. Optional quote must be an exact contiguous substring of the evidence.",{"field":S,"id":S,"quote":S},["field","id"]),
+    tool("submit_fields","Finish with up to eight grounded field selections in one batch",{"fields":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"field":S,"id":S,"quote":S},"required":["field","id"],"additionalProperties":False}}},["fields"]),
+]
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        return None
+
+def ollama_chat(model,messages,timeout,config=None):
+    cfg=config or settings()
+    if model not in cfg["allowed_models"]:
+        raise ValueError("Model not allowed")
+    payload={"model":model,"messages":messages,"tools":TOOLS,"stream":False,"think":cfg["think"],
+             "keep_alive":cfg["keep_alive"],"options":options(cfg)}
+    req=urllib.request.Request("http://127.0.0.1:11434/api/chat",data=json.dumps(payload).encode("utf-8"),
+                               headers={"Content-Type":"application/json"},method="POST")
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+    with opener.open(req,timeout=timeout) as response:
+        raw=response.read(512*1024+1)
+    if len(raw)>512*1024:
+        raise ValueError("Model response too large")
+    return json.loads(raw)

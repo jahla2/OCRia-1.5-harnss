@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 from datetime import date
 from pathlib import Path
@@ -20,6 +21,8 @@ from .deletion import delete,cleanup,pending
 from .metadata import extract as extract_metadata,FIELDS
 from .source_tables import source_tables
 from .agent_service import default_analysis,execute as run_agent,latest as latest_agent
+from .agent_settings import settings
+from .agent_diagnostics import health as agent_health
 
 MAX_UPLOAD=100*1024*1024
 
@@ -51,7 +54,7 @@ class JobInput(BaseModel):
 class AgentInput(BaseModel):
     prompt:str=Field(min_length=1,max_length=1000)
     mode:Literal["fast","agent"]="agent"
-    model:Literal["qwen3.5:0.8b","qwen3.5:2b"]="qwen3.5:0.8b"
+    model:str|None=Field(default=None,max_length=100)
 
 class DecisionInput(BaseModel):
     revision_hash:str=Field(pattern=r"^[a-f0-9]{64}$")
@@ -62,7 +65,7 @@ class DecisionInput(BaseModel):
 
 def create_app(root=None):
     store=Store(root or Path(os.environ.get("OCRIA_STORAGE",str(ROOT/"storage"))))
-    app=FastAPI(title="OCRia Intelligence Studio",version="4.2.0")
+    app=FastAPI(title="OCRia Intelligence Studio",version="4.3.0")
     app.state.store=store
     app.add_middleware(TrustedHostMiddleware,allowed_hosts=["127.0.0.1","localhost"])
 
@@ -97,6 +100,10 @@ def create_app(root=None):
     @app.get("/health")
     def health():
         return {"status":"ok","database":"sqlite","mode":"local","worker":"separate_process"}
+
+    @app.get("/api/agent/health")
+    def ollama_health():
+        return agent_health()
 
     @app.post("/api/sessions",status_code=201)
     def session(body:SessionInput=SessionInput()):
@@ -238,6 +245,8 @@ def create_app(root=None):
             raise HTTPException(422,"Prompt required")
         if body.mode=="fast" and not body.prompt.lower().strip().startswith("find text:"):
             raise HTTPException(422,"Fast prompt mode supports Find text: followed by exact text. Use local agent for semantic prompts.")
+        if body.model is not None and body.model not in settings()["allowed_models"]:
+            raise HTTPException(422,"Model not in local allowlist")
         return run_agent(store,jid,body.prompt.strip(),body.mode,body.model)
 
     @app.get("/api/jobs/{jid}/source-tables")
@@ -248,6 +257,8 @@ def create_app(root=None):
         roles={t["table_id"]:t["role"] for t in (automatic or {}).get("analysis",{}).get("improvements",{}).get("table_roles",[])}
         for table in result["tables"]:
             table["suggested_role"]=roles.get(table["id"])
+        result["reconstructed_tables"]=(automatic or {}).get("analysis",{}).get("improvements",{}).get("reconstructed_tables",[])
+        result["automatic_analysis_ready"]=automatic is not None
         return result
 
     @app.get("/api/jobs/{jid}/pages")
@@ -266,7 +277,25 @@ def create_app(root=None):
         cfg=json.loads(store.job(jid)["config_json"])
         response["image_extraction_enabled"]=bool(cfg.get("extract_images"))
         response["profile"]=cfg.get("studio_profile","legacy")
+        automatic=default_analysis(store,jid)
+        improvements=(automatic or {}).get("analysis",{}).get("improvements",{})
+        response["reconstructed_tables"]=[t for t in improvements.get("reconstructed_tables",[]) if t["page"]==page_number]
+        response["logo_candidates"]=[{k:v for k,v in g.items() if k!="file"} for g in improvements.get("logo_candidates",[]) if g["page"]==page_number]
+        response["automatic_analysis_ready"]=automatic is not None
         return response
+
+    @app.get("/api/jobs/{jid}/graphics/{graphic_id}")
+    def graphic_candidate(jid:str,graphic_id:str):
+        automatic=default_analysis(store,jid)
+        graphics=(automatic or {}).get("analysis",{}).get("improvements",{}).get("logo_candidates",[])
+        g=next((g for g in graphics if g.get("id")==graphic_id),None)
+        if not g or not re.fullmatch(r"[a-f0-9]{20}",graphic_id):
+            raise Missing("Graphic candidate not found")
+        root=(store.artifacts(jid,create=False)/"spatial_images").resolve()
+        path=(root/("graphic-"+graphic_id+".png")).resolve()
+        if path.parent!=root or not path.is_file() or g.get("file")!=path.name:
+            raise Missing("Graphic candidate unavailable")
+        return FileResponse(path,media_type="image/png",headers={"X-Content-Type-Options":"nosniff"})
 
     @app.get("/api/jobs/{jid}/images/{index}")
     def extracted_image(jid:str,index:int):
