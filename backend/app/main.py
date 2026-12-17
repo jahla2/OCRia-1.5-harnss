@@ -1,12 +1,36 @@
 """Local-only FastAPI studio foundation. Do not expose publicly."""
 import hashlib
 import json
+import logging
+import logging.config
 import os
 import re
 import shutil
 from datetime import date
 from pathlib import Path
 from typing import Literal
+
+# Configure structured agent logging — output to stdout so worker logs are readable.
+logging.config.dictConfig({
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "agent": {
+            "format": "%(asctime)s  %(levelname)-5s  %(message)s",
+            "datefmt": "%H:%M:%S",
+        }
+    },
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+            "formatter": "agent",
+            "stream": "ext://sys.stdout",
+        }
+    },
+    "loggers": {
+        "ocria": {"handlers": ["console"], "level": "DEBUG", "propagate": False},
+    },
+})
 from fastapi import FastAPI,File,UploadFile,HTTPException,Request
 from fastapi.responses import FileResponse,JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -272,6 +296,13 @@ def create_app(root=None):
             raise Conflict("Native artifact unavailable or identity changed")
         native=read_json(path)
         return {"coordinate_space":"top-left PDF points","pages":[{"page":p["page"],"width":p.get("width"),"height":p.get("height")} for p in native["pages"]]}
+
+    @app.get("/api/jobs/{jid}/layout")
+    def layout_view(jid:str):
+        native,_=native_for(store,jid)
+        from .layout_analysis import normalize_for_agent
+        normalized=normalize_for_agent(native,apply_reading_order=True)
+        return normalized
 
     @app.get("/api/jobs/{jid}/pages/{page_number}/content")
     def page_content(jid:str,page_number:int):

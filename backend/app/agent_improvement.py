@@ -59,7 +59,7 @@ def relevant_evidence(index,fields):
     seen=set()
     for item in index.items.values():
         t=item["text"]
-        if item["kind"] not in ("text","line") or not t.strip() or len(t)>180 or not rx.search(t) or t in seen:
+        if item["kind"] not in ("text","line","block") or not t.strip() or len(t)>180 or not rx.search(t) or t in seen:
             continue
         index.expose(item["id"])
         seen.add(t)
@@ -69,6 +69,13 @@ def relevant_evidence(index,fields):
     return out
 
 def suggestions(metadata,analysis):
+    """Promote agent selections to metadata candidates.
+
+    Python applies only structural/factual guards here — the agent already
+    performed semantic validation via validate_candidate / reject_candidate.
+    Removed gates: SUFFIX check on parties, LABELS check on amounts,
+    is_table_cell check on dates. Agent owns those decisions.
+    """
     out=copy.deepcopy(metadata)
     fields=out.setdefault("fields",{})
     requested=set(analysis.get("requested_fields",[]))
@@ -80,36 +87,27 @@ def suggestions(metadata,analysis):
         value=selected["source_value"].strip()
         if not value or len(value)>180:
             continue
-        if field in ("supplier","customer"):
-            allowed=[c["value"] for k in ("supplier","customer","unassigned_parties") for c in fields.get(k,[])]
-            if value not in allowed or not SUFFIX.search(value):
-                continue
-            other="customer" if field=="supplier" else "supplier"
-            if any(c["value"].casefold()==value.casefold() for c in fields.get(other,[])):
-                continue
-        elif field=="currency":
-            if value not in CURRENCIES:
-                continue
-        elif field=="document_date":
-            # A transaction date must not be promoted to a document date.
-            if not re.search(r"\b(?:as at|as of|invoice date|statement date|document date|issued date|date issued)\b",selected["evidence"]["text"],re.I):
-                continue
+        # Factual normalization only — not semantic gatekeeping
+        if field=="document_date":
             value=iso(value)
             if value is None:
                 continue
-        elif field in ("balance_due","total"):
-            if money(value) is None or not re.search(LABELS[field],selected["evidence"]["text"],re.I):
+        elif field=="currency":
+            # Currency must be a known ISO code (factual list, not heuristic)
+            if value not in CURRENCIES:
                 continue
-        elif field in LABELS:
-            if not re.search(LABELS[field],selected["evidence"]["text"],re.I):
+        elif field in ("balance_due","total","subtotal","tax"):
+            # Numeric fields must parse as money (structural check)
+            if money(value) is None:
                 continue
-        else:
-            continue
+        # Dedup
         existing=fields.setdefault(field,[])
         if any(c["value"].casefold()==value.casefold() for c in existing):
             continue
         e=selected["evidence"]
-        candidate={"value":value,"page":e["page"],"quote":e["text"],"source":{"kind":"agent_evidence","id":e["id"],"page":e["page"]},"rule":"automatic_agent_suggestion","evidence":[e]}
+        candidate={"value":value,"page":e["page"],"quote":e["text"],
+                   "source":{"kind":"agent_evidence","id":e["id"],"page":e["page"]},
+                   "rule":"automatic_agent_suggestion","evidence":[e]}
         existing.append(candidate)
         added.append({"field":field,"candidate":candidate})
     return out,added

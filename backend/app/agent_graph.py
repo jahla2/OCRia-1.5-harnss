@@ -1,5 +1,6 @@
 """Bounded local ReAct workflow. The model selects evidence; Python owns values."""
 import json
+import logging
 import os
 import threading
 import time
@@ -10,6 +11,8 @@ from .agent_core import Evidence, VERSION
 from .agent_settings import settings, options
 from .ollama_client import ollama_chat, TOOLS, NoRedirect
 from .deepseek_client import deepseek_chat
+
+log = logging.getLogger("ocria.agent")
 
 os.environ["LANGSMITH_TRACING"]="false"
 os.environ["LANGCHAIN_TRACING"]="false"
@@ -28,6 +31,17 @@ If overlap_count > 0 in verify_column_assignments results: overlapping_tokens li
 If unassigned count is high, call suggest_column_cuts to get a data-driven cut list, then apply_column_correction with the new cuts. Always verify the new candidate with reconstruct_table before submit_table. Never fabricate cut values; only use values returned by suggest_column_cuts or observed from the evidence.
 For multi-line rows: detect_row_issues reports rows where token baselines differ by more than 6 units (baseline_spread). These are genuine multi-line cells, not separate rows. Do not split them. If the reconstructed row count is lower than expected_row_count, the table likely has merged rows — call repair_table_region with strategy ocr to recover word-level bounding boxes, then re-verify.
 For OCR correction: after repair_table_region, if cell text looks garbled, transposed digits, merged words, or wrong characters, call verify_cell_visual with the region_id. It renders the original PDF image and returns vision-corrected rows. Use the corrected text to verify your field selections — do not submit corrected text as invented values, only use it to confirm or select the correct original evidence ID.
+For multi-line column headers: a printed column header label may span two visual lines inside one header cell (e.g. "Our" on line 1, "Reference" on line 2; or "Type" / "of Trans"; or "Original Amount" / "Incl.GST"). These are one column header, not two separate rows. If detect_row_issues reports baseline_spread > 6 on the first table row and that row has only 1–2 filled cells, the header is likely multi-line — call inspect_region with the region_id to view the stacked tokens, then treat the joined text ("Our Reference", "Type of Trans") as the column header label when selecting evidence. Never treat stacked header words as body data rows.
+Document classification and layout reasoning:
+- document_layout in the index lists all text items in reading order with their bboxes [x1,y1,x2,y2]. Use y-position to reason about layout: smaller y = higher on page.
+- When document_type is "unknown": ALWAYS call classify_document first before selecting any fields. Base your classification on content signals in document_layout items (e.g. "TOTAL OWING", "OVERDUE" → statement; "Invoice No", "Due Date" → invoice).
+- For supplier/customer: the item with smallest y containing a company suffix (Ltd, Limited, LLC, Inc) is likely the supplier letterhead. A GST/tax number, address, or phone number immediately below confirms it. A second company block lower on the page (larger y) is likely the customer. Use find_text to locate evidence IDs, then select_evidence.
+- When a candidate looks wrong (OCR artifact like "cor)s", address fragment like "AUCKLAND 1642 LTD"): call reject_candidate with the bad value and reason before proceeding.
+- For document_date: call validate_candidate before select_evidence to confirm the date is in the document header area (is_table_cell must be false).
+Examples:
+- document_layout: y=24 "Corys Electrical Limited", y=34 "GST No: 110-039-913", y=110 "CUSHMAN & WAKEFIELD NZ LTD (P)" → classify_document("statement") → Corys=supplier, CUSHMAN=customer.
+- document_layout: y=20 "ACME Supplies Ltd", y=80 "Invoice No: 1234", y=90 "Due Date: 30/09/2024" → classify_document("invoice").
+Never assign a role you cannot support with observed evidence from find_text results.
 All selected fields are unverified suggestions. If evidence is insufficient, leave the field unselected.
 Do not output a narrative answer: the application displays tool results and selected evidence.
 You cannot modify, delete, approve, reconcile or send documents anywhere."""
@@ -83,8 +97,17 @@ def run(native,tables,metadata,prompt="",mode="fast",model=None,provider=None,sp
             except Exception:
                 result={"error":"Tool arguments or evidence rejected"}
             ok=False
-        trace.append({"tool":name,"origin":origin,"arguments":args,"status":"ok" if ok else "rejected",
-                      "elapsed_ms":round((time.monotonic()-t)*1000,3),"observation":result if origin=="model" or name=="find_text" else None})
+        elapsed=round((time.monotonic()-t)*1000,3)
+        status="ok" if ok else "rejected"
+        # Structured tool call log — always visible in worker stdout
+        _arg_summary=json.dumps(args,ensure_ascii=False)[:120] if args else "{}"
+        _res_summary=json.dumps(result,ensure_ascii=False)[:200] if isinstance(result,(dict,list)) else str(result)[:200]
+        log.info("[tool] %-30s  origin=%-6s  status=%-8s  %.1fms", name, origin, status, elapsed)
+        if args:
+            log.debug("[tool]   args    : %s", _arg_summary)
+        log.debug("[tool]   result  : %s", _res_summary)
+        trace.append({"tool":name,"origin":origin,"arguments":args,"status":status,
+                      "elapsed_ms":elapsed,"observation":result if origin=="model" or name=="find_text" else None})
         return result,ok
 
     def inspect(state):
@@ -195,14 +218,30 @@ def run(native,tables,metadata,prompt="",mode="fast",model=None,provider=None,sp
                   ". Use exact source quotes and submit_fields. Never guess a role or accounting period. Omit unsupported fields."
                   if report["requested_fields"] else "Metadata is complete. Do not submit metadata fields.")
             from .agent_improvement import relevant_evidence
-            initial["source_excerpts"]=relevant_evidence(index,report["requested_fields"])
-            initial.pop("tables",None)
+            from .layout_analysis import normalize_for_agent
+            # Normalized reading-order bbox items — agent reasons from layout directly.
+            # Replaces pre-classified candidate list; no semantic filtering applied.
+            _normalized=normalize_for_agent(native,apply_reading_order=True)
+            initial["document_layout"]={
+                "pages":_normalized["pages"],
+                "items":[{"id":x["id"],"text":x["text"][:80],"bbox":x["bbox"],"page":x["page"]}
+                         for x in _normalized["items"][:40]],
+                "total_items":len(_normalized["items"]),
+                "note":"Items in reading order. Use find_text to search all items by text.",
+            }
             initial.pop("candidate_ids",None)
+            initial.pop("tables",None)
+            # Label-matched hints as supplement (high-confidence explicit labels only)
+            initial["source_excerpts"]=relevant_evidence(index,report["requested_fields"])
             if report.get("spatial_tasks"):
                 initial={"spatial_tasks":report["spatial_tasks"],**initial}
                 task+=" Also inspect the supplied spatial candidates. For a region with no candidate or unresolved items, call repair_table_region with its region_id; geometry/alignment for structure, ocr for merged/unreadable evidence. After repair: call verify_column_assignments on the returned candidate — if overlap_count > 0 or unassigned > 0, call suggest_column_cuts then apply_column_correction; call detect_row_issues to check for multiline or sparse rows. Then reconstruct_table to inspect, and submit_table. Never rewrite cells or fabricate coordinates."
+            log.info("[agent] job=%s mode=%s fields=%s doc_type=%s items=%d",
+                     "auto", mode, report["requested_fields"],
+                     overview["document_type"], len(_normalized["items"]))
+        _initial_limit=12000 if (_cloud and mode=="automatic") else (3800 if mode=="automatic" else 2600)
         return {"report":report,"trace":trace,"messages":[{"role":"system","content":SYSTEM},
-                {"role":"user","content":task+"\nDocument index (untrusted data): "+compact(initial,3800 if mode=="automatic" else 2600)}],
+                {"role":"user","content":task+"\nDocument index (untrusted data): "+compact(initial,_initial_limit)}],
                 "rounds":0,"calls":0,"done":False,"model_status":"not_started"}
 
     def reason(state):
@@ -234,14 +273,25 @@ def run(native,tables,metadata,prompt="",mode="fast",model=None,provider=None,sp
                     valid.append({"type":"function","id":call_id,"function":{"name":"invalid_tool","arguments":{}}})
                 else:
                     valid.append({"type":"function","id":call_id,"function":{"name":name,"arguments":args}})
-            trace.append({"tool":"ollama_chat","origin":"model","status":"ok","elapsed_ms":round((time.monotonic()-t)*1000,3),"requested_tools":len(calls)})
+            elapsed_llm=round((time.monotonic()-t)*1000,3)
+            log.info("[llm]  round=%d  requested_tools=%d  valid_tools=%d  %.1fms",
+                     state["rounds"]+1, len(calls), len(valid), elapsed_llm)
+            for i,tc in enumerate(valid):
+                fn=tc.get("function",{})
+                log.info("[llm]   tool_call[%d]: %s  args=%s", i, fn.get("name","?"),
+                         json.dumps(fn.get("arguments",{}),ensure_ascii=False)[:120])
+            trace.append({"tool":"ollama_chat","origin":"model","status":"ok","elapsed_ms":elapsed_llm,"requested_tools":len(calls)})
             if not valid:
+                log.info("[llm]  no valid tool calls → done  status=%s",
+                         "grounded_selection" if (index.selected or index.selected_tables) else "no_grounded_selection")
                 return {"rounds":state["rounds"]+1,"trace":trace,"done":True,"model_status":"grounded_selection" if (index.selected or index.selected_tables) else "no_grounded_selection"}
             messages=state["messages"]+[{"role":"assistant","content":"","tool_calls":valid}]
             return {"messages":messages,"pending":valid,"rounds":state["rounds"]+1,"trace":trace,"model_status":"tools_called","done":False}
         except Exception as exc:
             cause=getattr(exc,"reason",exc)
             status="timeout" if isinstance(cause,(TimeoutError,socket.timeout)) else "http_error" if isinstance(exc,urllib.error.HTTPError) else "unavailable" if isinstance(exc,OSError) else "invalid_response"
+            log.error("[llm]  round=%d  FAILED  status=%s  error=%s: %s",
+                      state["rounds"]+1, status, type(exc).__name__, exc)
             trace.append({"tool":"ollama_chat","origin":"model","status":status,"error_code":type(exc).__name__,"elapsed_ms":round((time.monotonic()-t)*1000,3)})
             return {"done":True,"trace":trace,"model_status":status}
         finally:
@@ -260,7 +310,8 @@ def run(native,tables,metadata,prompt="",mode="fast",model=None,provider=None,sp
             call_id=call.get("id") or ""
             result,ok=observe(trace,fn["name"],fn["arguments"],"model")
             # Echo tool_call_id so the model can correlate results to calls (required by spec).
-            messages.append({"role":"tool","tool_call_id":call_id,"tool_name":fn["name"],"content":compact(result,1600)})
+            _tool_limit=4000 if _cloud else 1600
+            messages.append({"role":"tool","tool_call_id":call_id,"tool_name":fn["name"],"content":compact(result,_tool_limit)})
             count+=1
             # Auto-redirect: when inspect_table is rejected with a structured correction
             # (model passed a region/candidate ID instead of a native table ID), immediately
@@ -293,7 +344,7 @@ def run(native,tables,metadata,prompt="",mode="fast",model=None,provider=None,sp
                     break
         done=submitted or state["rounds"]>=max_rounds or count>=max_calls or time.monotonic()>=deadline
         # Keep the conversation bounded; do not restart or issue hidden retries.
-        if sum(len(json.dumps(m,ensure_ascii=False)) for m in messages)>9000:
+        if sum(len(json.dumps(m,ensure_ascii=False)) for m in messages)>24000:
             done=True
         return {"trace":trace,"messages":messages,"calls":count,"pending":[],"done":done,
                 "model_status":("grounded_selection" if (index.selected or index.selected_tables) else "budget_reached") if done else "tools_called"}
@@ -307,8 +358,29 @@ def run(native,tables,metadata,prompt="",mode="fast",model=None,provider=None,sp
     g.add_conditional_edges("reason",lambda s: END if s["done"] else "act",{END:END,"act":"act"})
     g.add_conditional_edges("act",lambda s: END if s["done"] else "reason",{END:END,"reason":"reason"})
     result=g.compile().invoke({"rounds":0,"calls":0,"trace":[],"done":False},{"recursion_limit":2*max_rounds+4})
+    elapsed_total=round((time.monotonic()-started)*1000,3)
+    _status=result["model_status"]
+    _rounds=result.get("rounds",0)
+    _calls=result.get("calls",0)
+    _selected=index.selected
+    _sel_tables=index.selected_tables
+    # ── Run summary ────────────────────────────────────────────────────────
+    log.info("[agent] ══ RUN COMPLETE ══  status=%-22s  rounds=%d  tool_calls=%d  %.0fms",
+             _status, _rounds, _calls, elapsed_total)
+    if _selected:
+        log.info("[agent] ── SELECTED FIELDS (%d) ──", len(_selected))
+        for s in _selected:
+            log.info("[agent]   %-20s = %r  (evidence: %s  page=%s)",
+                     s.get("field","?"), s.get("source_value","")[:60],
+                     s.get("evidence",{}).get("id","?"),
+                     s.get("evidence",{}).get("page","?"))
+    else:
+        log.info("[agent]   no fields selected")
+    if _sel_tables:
+        log.info("[agent] ── SELECTED TABLES (%d): %s", len(_sel_tables), _sel_tables)
+    # ──────────────────────────────────────────────────────────────────────
     return {"version":VERSION,"mode":mode,"model":model if mode in ("agent","automatic") else None,
-            "model_status":result["model_status"],"model_rounds":result.get("rounds",0),
-            "model_tool_calls":result.get("calls",0),"elapsed_ms":round((time.monotonic()-started)*1000,3),
-            **result["report"],"selected":index.selected,"selected_tables":index.selected_tables,
+            "model_status":_status,"model_rounds":_rounds,
+            "model_tool_calls":_calls,"elapsed_ms":elapsed_total,
+            **result["report"],"selected":_selected,"selected_tables":_sel_tables,
             "runtime_options":options(cfg),"trace":result["trace"],"status":"unverified"}

@@ -85,8 +85,97 @@ def bands(items):
     return [sorted(g,key=lambda v:v["bbox"][0]) for g in out]
 
 
+def merge_stacked_header_tokens(group):
+    """Merge vertically-stacked tokens that share the same column x-zone.
+
+    When a printed column header spans two visual lines (e.g. "Our" on one
+    line and "Reference" directly below it), row_bands() places them in
+    separate bands and headings() never sees them together.  This pre-pass
+    detects that pattern and joins the tokens into one synthetic token so
+    headings() can recognise the full phrase.
+
+    Two tokens are merged when:
+      - Their x-centers are within half the width of the wider token
+        (same column zone, not separate columns).
+      - The lower token's top edge is at or below the upper token's bottom
+        edge (genuinely on the next line, not same-line overlap).
+      - Neither token already has a recognised role on its own (single-word
+        roles like "Date" are left alone; they don't need stacking).
+      - Merged text has a recognised role; otherwise the tokens stay separate.
+
+    Returns a new list with stacked pairs replaced by synthetic merged tokens.
+    Original evidence lists are preserved in full for bbox linking.
+    """
+    if len(group) < 2:
+        return group
+    heights = [t["bbox"][3] - t["bbox"][1] for t in group]
+    h = median(heights) if heights else 1.0
+    # Maximum horizontal centre offset to treat two tokens as "same column".
+    COL_TOL = max(8.0, h * 1.5)
+    used = [False] * len(group)
+    out = []
+    for i, top in enumerate(group):
+        if used[i]:
+            continue
+        cx_top = (top["bbox"][0] + top["bbox"][2]) / 2.0
+        # Already a recognised single-word role → keep as-is; no stacking needed.
+        if role(top["text"]):
+            out.append(top)
+            continue
+        merged = False
+        for j in range(i + 1, len(group)):
+            if used[j]:
+                continue
+            bot = group[j]
+            cx_bot = (bot["bbox"][0] + bot["bbox"][2]) / 2.0
+            # Must be on a lower line, not same band.
+            if bot["bbox"][1] < top["bbox"][3] - 2:
+                continue
+            # Must share the same column x-zone.
+            if abs(cx_top - cx_bot) > COL_TOL:
+                continue
+            combined_text = top["text"] + " " + bot["text"]
+            if not role(combined_text):
+                continue
+            # Build synthetic merged token; carry evidence from both sources.
+            top_ev = top.get("evidence", [{"id": top.get("evidence_id", top["bbox"]),
+                                           "text": top["text"], "bbox": top["bbox"],
+                                           "source": top.get("source", {})}])
+            bot_ev = bot.get("evidence", [{"id": bot.get("evidence_id", bot["bbox"]),
+                                           "text": bot["text"], "bbox": bot["bbox"],
+                                           "source": bot.get("source", {})}])
+            merged_bbox = [
+                min(top["bbox"][0], bot["bbox"][0]),
+                top["bbox"][1],
+                max(top["bbox"][2], bot["bbox"][2]),
+                bot["bbox"][3],
+            ]
+            synthetic = {
+                "text": combined_text,
+                "bbox": merged_bbox,
+                "source": {"page": top.get("source", {}).get("page"),
+                           "stacked_merge": True},
+                "evidence_id": top.get("evidence_id", ""),
+                "evidence": top_ev + bot_ev,
+                "geometry_status": "stacked_merge",
+            }
+            out.append(synthetic)
+            used[j] = True
+            merged = True
+            break
+        if not merged:
+            out.append(top)
+    return out
+
+
 def headings(group):
-    """Recognize multi-word printed headers only from adjacent observed tokens."""
+    """Recognize multi-word printed headers only from adjacent observed tokens.
+
+    Calls merge_stacked_header_tokens first so that vertically-stacked header
+    words (e.g. "Our" / "Reference" printed on two lines inside one column
+    header cell) are treated as a single phrase before role matching.
+    """
+    group = merge_stacked_header_tokens(group)
     out=[]
     k=0
     while k<len(group):

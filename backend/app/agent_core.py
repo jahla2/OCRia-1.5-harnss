@@ -4,7 +4,7 @@ import re
 import math
 from decimal import Decimal, InvalidOperation
 
-VERSION = 6
+VERSION = 8
 SCHEMAS = {
     "statement": ("supplier", "customer", "currency", "document_date", "period_start", "period_end", "balance_due"),
     "invoice": ("supplier", "customer", "currency", "document_date", "invoice_number", "due_date", "subtotal", "tax", "total"),
@@ -167,6 +167,7 @@ class Evidence:
             choices = [t for t in SCHEMAS if t != "unknown" and t.replace("_", " ") in titles]
             if len(choices) == 1:
                 typ = choices[0]
+        # Document type unknown — agent will call classify_document tool.
         candidates = self.candidates()
         return {"document_type": typ, "schema_fields": list(SCHEMAS[typ]), "pages": len(self.pages),
                 "evidence_count": len(self.items), "images": sum(v["kind"] == "image" for v in self.items.values()),
@@ -414,6 +415,66 @@ class Evidence:
                           for c in row] for row in rows_slice],
                 "unassigned_count": sum(len(u.get("items", [])) for u in t.get("unassigned", [])),
             }
+        # ------------------------------------------------------------------ #
+        # Agent-authoritative semantic tools                                 #
+        # ------------------------------------------------------------------ #
+        if name == "classify_document" and isinstance(args.get("document_type"), str):
+            dt = args["document_type"].strip().lower().replace(" ", "_")
+            if dt not in SCHEMAS:
+                raise ValueError(f"Unknown document_type. Valid: {list(SCHEMAS)}")
+            self.metadata["document_type"] = dt
+            # Rebuild allowed_fields for the new schema
+            if self.allowed_fields is not None:
+                from .agent_improvement import REQUIRED
+                self.allowed_fields = set(REQUIRED.get(dt, REQUIRED["unknown"]))
+            return {"document_type": dt, "schema_fields": list(SCHEMAS[dt]),
+                    "status": "classification_set",
+                    "note": "Schema updated. Proceed to extract fields for this document type."}
+
+        if name == "validate_candidate" and set(args) == {"field", "id"}:
+            eid = args["id"]
+            item = self.items.get(eid)
+            if item is None:
+                # Try exposing first if it exists but is not yet exposed
+                raise ValueError(f"Unknown evidence id: {eid}. Use find_text to locate the item first.")
+            self.expose(eid)
+            text = item.get("text", "")
+            result = {
+                "id": eid, "text": text,
+                "field": args["field"],
+                "kind": item.get("kind"),
+                "page": item.get("page"),
+                "bbox": item.get("bbox"),
+            }
+            if args["field"] == "document_date":
+                from .metadata import iso
+                result["parsed_date"] = iso(text)
+                result["is_table_cell"] = item.get("kind") in ("table_cell", "derived_cell", "derived_word")
+            # Nearby items within ±20 units vertically for layout context
+            b = item.get("bbox")
+            if b and item.get("page"):
+                nearby = [
+                    {"id": k, "text": v["text"][:60], "kind": v["kind"], "bbox": v.get("bbox")}
+                    for k, v in self.items.items()
+                    if v["page"] == item["page"] and v.get("bbox")
+                    and abs(v["bbox"][1] - b[1]) < 20 and k != eid
+                    and v["text"].strip()
+                ][:6]
+                result["nearby_items"] = nearby
+            return result
+
+        if name == "reject_candidate" and isinstance(args.get("field"), str) and isinstance(args.get("value"), str):
+            field = args["field"]
+            value = args["value"]
+            reason = args.get("reason", "")
+            fields = self.metadata.get("fields", {})
+            before = len(fields.get(field, []))
+            fields[field] = [c for c in fields.get(field, [])
+                             if c.get("value", "").casefold() != value.casefold()]
+            removed = before - len(fields.get(field, []))
+            return {"field": field, "value": value, "removed": removed, "reason": reason,
+                    "note": f"Removed {removed} candidate(s). Remaining: {len(fields.get(field, []))}."}
+
         # ------------------------------------------------------------------ #
         # bbox-aware structural validation and auto-correction tools         #
         # ------------------------------------------------------------------ #

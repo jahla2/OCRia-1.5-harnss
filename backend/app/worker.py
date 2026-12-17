@@ -1,8 +1,24 @@
 """Durable local worker. Run one worker process for the MVP."""
 import argparse
+import logging
+import logging.config
 import os
 import time
 from pathlib import Path
+
+logging.config.dictConfig({
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "agent": {"format": "%(asctime)s  %(levelname)-5s  %(message)s", "datefmt": "%H:%M:%S"}
+    },
+    "handlers": {
+        "console": {"class": "logging.StreamHandler", "formatter": "agent", "stream": "ext://sys.stdout"}
+    },
+    "loggers": {
+        "ocria": {"handlers": ["console"], "level": "DEBUG", "propagate": False},
+    },
+})
 from .db import ROOT,Store
 from .processing import Processing
 from .locking import exclusive_worker

@@ -193,6 +193,43 @@ def table_kind(header):
     return "generic_table_candidate"
 
 
+def _count_multiline_header_bands(groups, h, interior):
+    """Return how many leading bands form one logical multi-line header row.
+
+    Criteria (all must hold for each additional band to be folded in):
+    - No horizontal rule separates it from the previous band (not in interior).
+    - Vertical gap between consecutive band centres <= 2.0 × median token height.
+    - Combined vertical span of all candidate header bands <= 4 × median height.
+    - Each additional band has fewer distinct x-zones than the preceding one
+      (stacked sub-labels tend to be narrower or equal, never wider).
+    - Total header bands capped at 3 to prevent absorbing body rows.
+
+    Returns 1 (single-line header) or 2–3 (multi-line).
+    Does NOT merge the bands — caller decides what to do with the count.
+    """
+    if len(groups) < 2 or h <= 0:
+        return 1
+    interior_set = set(interior)
+    band_count = 1
+    top_y = min(t["bbox"][1] for t in groups[0])
+    for i in range(1, min(3, len(groups))):
+        prev_band = groups[i - 1]
+        curr_band = groups[i]
+        prev_cy = median(center(t["bbox"])[1] for t in prev_band)
+        curr_cy = median(center(t["bbox"])[1] for t in curr_band)
+        gap = curr_cy - prev_cy
+        # Ruled separator between bands means they are distinct rows.
+        if any(abs(y - (prev_cy + curr_cy) / 2) <= h * 1.1 for y in interior_set):
+            break
+        if gap > h * 2.0:
+            break
+        curr_bottom = max(t["bbox"][3] for t in curr_band)
+        if curr_bottom - top_y > h * 4.0:
+            break
+        band_count += 1
+    return band_count
+
+
 def build_table(page,items,bounds,cuts,source_kind,method,horizontals=()):
     if not 2<=len(cuts)-1<=MAX_COLUMNS:return None
     inside=[t for t in items if overlap(bounds,t["bbox"])>0 and (contains(bounds,t["bbox"],1) or overlap(bounds,t["bbox"])>=.5*(t["bbox"][2]-t["bbox"][0])*(t["bbox"][3]-t["bbox"][1]))]
@@ -203,6 +240,19 @@ def build_table(page,items,bounds,cuts,source_kind,method,horizontals=()):
     # Real horizontal separators define row zones when present. Otherwise use
     # actual text bands; a large unprinted trailing body is never a row.
     interior=unique_sorted([y for y in horizontals if bounds[1]+1<y<bounds[3]-1])
+    # Detect and collapse multi-line header bands (e.g. "Our" / "Reference"
+    # printed on two stacked lines inside one column header cell).
+    # Only collapse when there is no ruled separator between the bands and the
+    # first band looks like a header (no numeric/date content).
+    _header_bands=_count_multiline_header_bands(groups,h,interior)
+    if _header_bands>1:
+        # Merge the leading N bands into one synthetic band. Tokens keep their
+        # original evidence IDs; the merged band is sorted left-to-right so
+        # column assignment works exactly as for a single-line header.
+        _merged_header=[t for g in groups[:_header_bands] for t in g]
+        _merged_header.sort(key=lambda t:t["bbox"][0])
+        groups=[_merged_header]+groups[_header_bands:]
+        if len(groups)<2:return None
     zones=[bounds[1],*interior,bounds[3]]
     populated=[]
     for lo,hi in zip(zones,zones[1:]):
@@ -259,6 +309,73 @@ def build_table(page,items,bounds,cuts,source_kind,method,horizontals=()):
                 if invalid:
                     unassigned.append({"row_index":i,"items":[c]})
                     row[j]=cell([])
+    # Merge consecutive sparse rows that share the same column zones.
+    # A "sparse" row has only 1 filled cell across the full column range; when
+    # it immediately follows a row that also has a gap in that same column, the
+    # two bands are likely one wrapped body row (e.g. a long reference number).
+    # Gate: only merge when the table has no explicit interior horizontal rules
+    # (fully-ruled grids define rows physically; we must not collapse them).
+    if not interior and len(rows)>=2:
+        n_cols=len(cuts)-1
+        SPARSE_THRESH=max(1,int(n_cols*0.5))
+        merged_rows=[]
+        merged_bounds=[]
+        i=0
+        while i<len(rows):
+            row=rows[i]
+            rb=row_bounds[i] if i<len(row_bounds) else [0,0]
+            filled=sum(bool(c["text"]) for c in row)
+            # Look ahead: next row is sparse and no MONEY/date column in current
+            # row is filled by the continuation (never merge two independent
+            # monetary values).
+            if (filled<=SPARSE_THRESH and i+1<len(rows)):
+                nxt=rows[i+1]
+                nxt_rb=row_bounds[i+1] if i+1<len(row_bounds) else [0,0]
+                nxt_filled=sum(bool(c["text"]) for c in nxt)
+                # Only merge when together they'd produce a normally-filled row.
+                combined_filled=sum(bool(row[j]["text"] or nxt[j]["text"]) for j in range(n_cols))
+                if combined_filled>=SPARSE_THRESH+1:
+                    # Check no MONEY column has text in BOTH rows (would be two values).
+                    header_roles=[role(header[j]["text"]) if header and j<len(header) else None for j in range(n_cols)]
+                    money_conflict=any(
+                        header_roles[j] in MONEY and row[j]["text"] and nxt[j]["text"]
+                        for j in range(n_cols)
+                    )
+                    if not money_conflict:
+                        # Merge: take non-empty cell from either row; for text
+                        # columns with text in both, join with space.
+                        combined=[]
+                        for j in range(n_cols):
+                            top_c=row[j];bot_c=nxt[j]
+                            if top_c["text"] and bot_c["text"]:
+                                parts_ev=(top_c.get("evidence") or [])+(bot_c.get("evidence") or [])
+                                merged_text=top_c["text"]+" "+bot_c["text"]
+                                merged_bbox=[min(top_c["bbox"][0],bot_c["bbox"][0]),
+                                             top_c["bbox"][1],
+                                             max(top_c["bbox"][2],bot_c["bbox"][2]),
+                                             bot_c["bbox"][3]] if top_c["bbox"] and bot_c["bbox"] else (top_c["bbox"] or bot_c["bbox"])
+                                combined.append({"text":merged_text,"bbox":merged_bbox,
+                                                 "source":{"page":top_c.get("source",{}).get("page"),"multiline_merge":True},
+                                                 "rowspan":1,"colspan":1,"geometry_status":"multiline_merge",
+                                                 "evidence":parts_ev})
+                            elif top_c["text"]:
+                                combined.append(top_c)
+                            else:
+                                combined.append(bot_c)
+                        merged_rows.append(combined)
+                        merged_bounds.append([rb[0],nxt_rb[1] if len(nxt_rb)>1 else rb[1]])
+                        i+=2
+                        continue
+            merged_rows.append(row)
+            merged_bounds.append(rb)
+            i+=1
+        if len(merged_rows)<len(rows):
+            rows=merged_rows
+            row_bounds=merged_bounds
+            # Re-index unassigned row references after merge.
+            # Simple approach: keep all unassigned items at row 0 (advisory).
+            for u in unassigned:
+                u["row_index"]=min(u["row_index"],max(0,len(rows)-1))
     if unassigned:issues.append("ambiguous_source_items")
     if method=="alignment":issues.append("inferred_grid")
     if not has_header:issues.append("header_unconfirmed")

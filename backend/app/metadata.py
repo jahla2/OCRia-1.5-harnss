@@ -11,7 +11,7 @@ DATE=r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}[ /.-][A-Za-z]{3,9}[ /.-]\d{4}|\d{1,2}[/.-]\d
 PARTY=re.compile(r"^(supplier|vendor|seller|issued by|from|customer|bill to|billed to|sold to|buyer|account holder)\s*:\s*(.{2,180})$",re.I)
 PERIOD=re.compile(r"^(?:statement period|billing period|period|date range)\s*:?\s*("+DATE+r")\s*(?:to|through|–|—|\s-\s)\s*("+DATE+r")$",re.I)
 DOC_DATE=re.compile(r"^(?:statement date|invoice date|document date|issued date|as at|as of|date issued)\s*:?\s*("+DATE+r")$",re.I)
-SUFFIX=re.compile(r"\b(?:Ltd\.?|Limited|LLC|Inc\.?|Corporation|Corp\.?|Pty\.?|LLP|GmbH|PLC)\s*$",re.I)
+SUFFIX=re.compile(r"\b(?:Ltd\.?|Limited|LLC|Inc\.?|Corporation|Corp\.?|Pty\.?|LLP|GmbH|PLC)(?:\s*\([A-Za-z0-9 ]{1,8}\))?\s*$",re.I)
 
 def iso(value):
     value=clean(value)

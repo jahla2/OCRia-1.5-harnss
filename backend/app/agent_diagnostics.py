@@ -25,9 +25,15 @@ def health():
         cfg=settings()
     except (ValueError,OSError) as exc:
         return {"status":"invalid_config","error_code":type(exc).__name__}
-    result={"status":"unavailable","model":cfg["model"],"enabled":cfg["enabled"],
+    provider=cfg.get("provider","ollama")
+    result={"status":"unavailable","provider":provider,"model":cfg["model"],"enabled":cfg["enabled"],
             "options":options(cfg),"limits":{k:cfg[k] for k in ("automatic_rounds","max_calls","timeout_seconds","budget_seconds")},
             "gpu_mode":"automatic" if cfg["num_gpu"] is None else "explicit"}
+    # Cloud providers (DeepSeek etc.) don't expose a local /api/tags endpoint.
+    if provider!="ollama":
+        result["status"]="cloud"
+        result["model_installed"]=True  # assumed; key validation happens at inference time
+        return result
     try:
         tags=request("/api/tags")
         installed=[m.get("name",m.get("model")) for m in tags.get("models",[])]

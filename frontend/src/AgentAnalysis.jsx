@@ -1,4 +1,4 @@
-import React from "react";
+import React,{useState} from "react";
 import {useResource} from "./api.js";
 function label(s){return String(s??"unknown").replaceAll("_"," ")}
 function EvidenceButton({item,onSelect}){
@@ -42,22 +42,63 @@ function Report({record,onSelect}){
     {(a.tables||[]).map(t=><details className="quality-card" key={t.id}><summary>{t.id} · page {t.page} · {t.rows} rows</summary>{t.headings.map(e=><EvidenceButton item={e} key={e.id} onSelect={onSelect}/>)}<small>{t.issues.join(", ")}</small></details>)}
     <h3>Advisory financial checks</h3>
     {(a.financial_checks||[]).length?(a.financial_checks||[]).map((f,i)=><div className="quality-card" key={i}><strong>{label(f.subtype)} · {f.passed}/{f.checked} checks</strong><small>Calculated sum of displayed balances: {f.calculated_sum}. Not an OCR value or approval decision.</small>{f.printed_total_evidence.map(e=><EvidenceButton item={e} key={e.id} onSelect={onSelect}/>)}</div>):<p className="muted">No eligible complete outstanding-invoice table. Existing financial interpretation is unchanged.</p>}
-    <h3>Execution trace</h3><Trace items={a.trace||[]} onSelect={onSelect}/>
-    <details><summary>Saved analysis JSON</summary><pre className="full-text">{JSON.stringify(a,null,2)}</pre></details>
+    <details className="quality-card" style={{marginTop:"1rem"}}><summary>Debug: agent execution trace ({(a.trace||[]).length} steps · {a.model_rounds} rounds · {a.model_tool_calls} tool calls)</summary><Trace items={a.trace||[]} onSelect={onSelect}/><details style={{marginTop:"0.5rem"}}><summary>Saved analysis JSON</summary><pre className="full-text">{JSON.stringify(a,null,2)}</pre></details></details>
   </div>
 }
+function LayoutView({jobId,onSelect}){
+  const data=useResource("/api/jobs/"+jobId+"/layout",0);
+  const [page,setPage]=useState(1);
+  const [showJson,setShowJson]=useState(false);
+  if(data.loading)return <p className="muted">Loading layout…</p>;
+  if(data.error||!data.data)return <p className="muted">Layout unavailable.</p>;
+  const pages=data.data.pages||[];
+  const items=(data.data.items||[]).filter(x=>x.page===page);
+  function download(){
+    const blob=new Blob([JSON.stringify(data.data,null,2)],{type:"application/json"});
+    const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="layout.json";a.click();
+  }
+  return <div>
+    <div style={{display:"flex",gap:"0.5rem",alignItems:"center",marginBottom:"0.5rem"}}>
+      <strong>Reading-order items · {data.data.items?.length} total</strong>
+      <select value={page} onChange={e=>setPage(Number(e.target.value))} style={{marginLeft:"auto"}}>
+        {pages.map(p=><option key={p.page} value={p.page}>Page {p.page} ({p.width?.toFixed(0)}×{p.height?.toFixed(0)} pt)</option>)}
+      </select>
+      <button type="button" onClick={download}>Download JSON</button>
+      <button type="button" onClick={()=>setShowJson(s=>!s)}>{showJson?"Hide":"Show"} raw JSON</button>
+    </div>
+    {showJson&&<pre className="full-text" style={{maxHeight:"300px",overflow:"auto"}}>{JSON.stringify(data.data,null,2)}</pre>}
+    <table style={{width:"100%",fontSize:"0.78rem",borderCollapse:"collapse"}}>
+      <thead><tr style={{textAlign:"left",borderBottom:"1px solid #ccc"}}>
+        <th style={{padding:"2px 6px"}}>ID</th>
+        <th style={{padding:"2px 6px"}}>Text</th>
+        <th style={{padding:"2px 6px"}}>BBox [x1,y1,x2,y2]</th>
+        <th style={{padding:"2px 6px"}}>Locate</th>
+      </tr></thead>
+      <tbody>{items.map(item=><tr key={item.id} style={{borderBottom:"1px solid #eee"}}>
+        <td style={{padding:"2px 6px",fontFamily:"monospace",whiteSpace:"nowrap"}}>{item.id}</td>
+        <td style={{padding:"2px 6px"}}>{item.text}</td>
+        <td style={{padding:"2px 6px",fontFamily:"monospace",whiteSpace:"nowrap"}}>{item.bbox?item.bbox.map(v=>v?.toFixed(1)).join(", "):"—"}</td>
+        <td style={{padding:"2px 6px"}}>{item.bbox&&<button type="button" className="agent-evidence" onClick={()=>onSelect(item)} style={{padding:"1px 6px"}}>↗</button>}</td>
+      </tr>)}</tbody>
+    </table>
+  </div>
+}
+
 export default function AgentAnalysis({jobId,onSelect}){
   const data=useResource("/api/jobs/"+jobId+"/agent-analysis",2500);
   const health=useResource("/api/agent/health",10000);
   return <div className="tab-content agent-analysis">
     <h3>Automatic document intelligence</h3>
-    <div className="quality-card"><strong>Ollama · {label(health.data?.status||"checking")}</strong>
-      <small>{health.data?.model||"—"} · {health.data?.model_installed===true?"installed":health.data?.model_installed===false?"not installed":"installation unverified"} · GPU {health.data?.gpu_mode||"unknown"}</small>
+    <div className="quality-card"><strong>{label(health.data?.provider||"ollama")} · {label(health.data?.status||"checking")}</strong>
+      <small>{health.data?.model||"—"} · {health.data?.model_installed===true?"model ready":health.data?.model_installed===false?"not installed":"installation unverified"} · {health.data?.provider&&health.data.provider!=="ollama"?"cloud inference":"GPU "+( health.data?.gpu_mode||"unknown")}</small>
       {health.data?.loaded_models?.length>0&&<small>Loaded: {health.data.loaded_models.map(m=>m.name||m.model).join(", ")}</small>}
       {health.error&&<small>{health.error}</small>}</div>
     <p className="notice">Runs automatically after OCR. The agent inspects native evidence, selects tools for unresolved fields and saves suggested improvements. No user prompt or analysis button is required.</p>
     {data.error&&<p className="error">{data.error}</p>}
     {!data.data?.automatic&&!data.error&&<p className="muted">Waiting for the processing worker to complete automatic enrichment. Older documents are analyzed from saved OCR evidence when the worker is idle.</p>}
     <Report record={data.data?.automatic} onSelect={onSelect}/>
+    <h3>OCR layout · raw text with bounding boxes</h3>
+    <p className="muted">All text items from the OCR artifact in reading order. Each item has its source bounding box in PDF points (top-left origin).</p>
+    <LayoutView jobId={jobId} onSelect={onSelect}/>
   </div>
 }

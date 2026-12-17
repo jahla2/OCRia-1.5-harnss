@@ -34,6 +34,12 @@ TOOLS=[
     tool("detect_row_issues","Find structural row problems: multi-line rows (multiple distinct baselines in a band), sparse rows (many empty cells), row count vs expected, and tokens that may be misclassified row separators.",{"table_id":S},["table_id"]),
     tool("inspect_reconstruction_rows","Read up to 6 rows of a reconstruction candidate starting at offset; use for paginated inspection of large reconstructed tables",{"table_id":S,"offset":I},["table_id"]),
     tool("verify_cell_visual","Send a table region image to the vision model for OCR correction. Renders the region bbox from the original PDF and asks the model to correct OCR errors. Returns corrected rows as text. Use after repair_table_region when cell text looks wrong or garbled.",{"region_id":S},["region_id"]),
+    tool("classify_document","Set the document type after reasoning from document_layout items. MUST be called when document_type is unknown before selecting any fields.",
+         {"document_type":{"type":"string","enum":["statement","invoice","credit_note","purchase_order","receipt","unknown"]},"reasoning":S},["document_type"]),
+    tool("validate_candidate","Inspect a candidate evidence item in context before selecting. Returns parsed value, nearby layout items, and whether it is inside a table row. Use for document_date to confirm it is a header date not a transaction row date.",
+         {"field":S,"id":S},["field","id"]),
+    tool("reject_candidate","Remove a bad candidate value (OCR artifact, address fragment, wrong entity) from the candidate list so it is not promoted to the output.",
+         {"field":S,"value":S,"reason":S},["field","value","reason"]),
 ]
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
