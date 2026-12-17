@@ -61,9 +61,22 @@ function Quality({canonical}){
   </div>
 }
 function JsonView({jobId,canonical}){
+  const [showRaw,setShowRaw]=useState(false);
   const [kind,setKind]=useState("canonical.json");
-  const remote=useResource(kind!=="canonical.json"&&jobId?"/api/jobs/"+jobId+"/artifacts/"+kind:null);
-  return <div className="tab-content"><div className="button-row"><select aria-label="JSON artifact" value={kind} onChange={e=>setKind(e.target.value)}>{["canonical.json","native.json","intelligent.json"].map(k=><option key={k}>{k}</option>)}</select><a className="secondary" href={"/api/jobs/"+jobId+"/artifacts/"+kind} download><Icon name="download"/>Download</a></div><ErrorLine error={remote.error}/><pre className="json-view">{kind==="canonical.json"?JSON.stringify(canonical,null,2):remote.data?JSON.stringify(remote.data,null,2):"Loading artifact…"}</pre></div>
+  const extracted=useResource(jobId?"/api/jobs/"+jobId+"/extracted":null,0);
+  const remote=useResource(showRaw&&kind!=="canonical.json"&&jobId?"/api/jobs/"+jobId+"/artifacts/"+kind:null);
+  const rawJson=showRaw?(kind==="canonical.json"?JSON.stringify(canonical,null,2):remote.data?JSON.stringify(remote.data,null,2):"Loading…"):null;
+  return <div className="tab-content">
+    <div className="button-row" style={{marginBottom:"8px"}}>
+      {showRaw&&<select aria-label="JSON artifact" value={kind} onChange={e=>setKind(e.target.value)}>{["canonical.json","native.json","intelligent.json"].map(k=><option key={k}>{k}</option>)}</select>}
+      {showRaw&&<a className="secondary" href={"/api/jobs/"+jobId+"/artifacts/"+kind} download><Icon name="download"/>Download</a>}
+      <button className={"small-button"+(showRaw?" content-active":"")} style={{marginLeft:"auto"}} onClick={()=>setShowRaw(v=>!v)}>{showRaw?"Extracted":"Raw JSON"}</button>
+    </div>
+    {showRaw
+      ?<pre className="json-view">{rawJson}</pre>
+      :<>{extracted.error&&<ErrorLine error={extracted.error}/>}<pre className="json-view">{extracted.data?JSON.stringify(extracted.data,null,2):"Loading extracted data…"}</pre></>
+    }
+  </div>
 }
 function Transactions({rows,selected,onSelect,page}){
   const [query,setQuery]=useState(""),[filter,setFilter]=useState("all"),[pageOnly,setPageOnly]=useState(false);
@@ -87,21 +100,21 @@ function Transactions({rows,selected,onSelect,page}){
 function Activity({events,error}){
   return <div className="tab-content"><ErrorLine error={error}/>{!events?.length?<Empty title="No activity yet" detail="Job events appear as the worker runs." icon="clock"/>:[...events].reverse().map(e=><div className="event" key={e.id}><span className="event-dot"/><div><strong>{label(e.event)}</strong><small>{new Date(e.created_at).toLocaleString()}</small><code>{JSON.stringify(e.detail)}</code></div></div>)}</div>
 }
-function TextView({jobId}){
+function TextView({jobId,onSelect}){
   const data=useResource("/api/jobs/"+jobId+"/layout",0);
+  const [query,setQuery]=useState("");
   if(data.loading)return <p className="muted" style={{padding:"15px"}}>Loading text…</p>;
   if(data.error||!data.data)return <p className="muted" style={{padding:"15px"}}>Text unavailable.</p>;
-  const items=data.data.items||[];
-  const byPage={};
-  items.forEach(item=>{if(!byPage[item.page])byPage[item.page]=[];byPage[item.page].push(item);});
+  const items=(data.data.items||[]).filter(item=>!query.trim()||String(item.text??"").toLowerCase().includes(query.trim().toLowerCase()));
   return <div className="text-view-wrap">
-    {Object.entries(byPage).map(([page,pageItems])=><div key={page}>
-      <div className="text-page-header">
-        <span className="text-page-label">Page {page}</span>
-        <span className="confidence-badge">98%</span>
-      </div>
-      <div className="text-page-body">{pageItems.map((item,i)=><p key={i}>{item.text}</p>)}</div>
-    </div>)}
+    <div style={{padding:"10px 14px 6px"}}><input style={{width:"100%",boxSizing:"border-box"}} placeholder="Filter text items…" value={query} onChange={e=>setQuery(e.target.value)}/></div>
+    <div className="text-evidence-list" style={{padding:"0 14px 14px"}}>
+      {items.map((item,i)=><button key={i} className="text-item" onClick={()=>item.bbox&&onSelect&&onSelect({page:item.page,key:"text:"+i,fields:{text:{text:item.text,bbox:item.bbox,evidence_status:"native_document_content"}}},"text")}>
+        <span>{item.text||"Empty item"}</span>
+        <small>p{item.page} · #{item.id}{item.bbox?" · locate source":" · no bbox"}</small>
+      </button>)}
+      {!items.length&&<p className="muted" style={{padding:"8px 0"}}>No matching text items.</p>}
+    </div>
   </div>
 }
 function Configure({mode,setMode,profile,setProfile,onRun,busy,hasDoc}){
@@ -141,7 +154,7 @@ function App(){
   const visibleSessions=(sessions.data||[]).filter(s=>!removedSessions.includes(s.id));
   const [sid,setSid]=useState(""),[did,setDid]=useState(""),[newSession,setNewSession]=useState(false),[files,setFiles]=useState([]),[mode,setMode]=useState("rules");
   const [profile,setProfile]=useState("baseline");
-  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState(""),[tab,setTab]=useState("document"),[page,setPage]=useState(1),[selected,setSelected]=useState(null);
+  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState(""),[tab,setTab]=useState("json"),[page,setPage]=useState(1),[selected,setSelected]=useState(null);
   const docs=useResource(sid?"/api/sessions/"+sid+"/documents":null,1500);
   const visibleDocs=(docs.data||[]).filter(d=>!removedDocs.includes(d.id));
   const session=visibleSessions.find(s=>s.id===sid);
@@ -154,7 +167,7 @@ function App(){
   const result=useResource(jid&&ready?"/api/jobs/"+jid+"/results":null);
   useEffect(()=>{if(jid&&ready)result.refresh()},[jid,job.data?.status,ready,result.refresh]);
   const geometry=useResource(jid&&result.data?"/api/jobs/"+jid+"/pages":null);
-  const pageContent=useResource(jid&&result.data&&tab==="document"?"/api/jobs/"+jid+"/pages/"+page+"/content":null,2500,true);
+  const pageContent=useResource(jid&&result.data?"/api/jobs/"+jid+"/pages/"+page+"/content":null,2500,true);
   const wholeEvidence=useMemo(()=>contentEvidence(pageContent.data),[pageContent.data]);
   const [showFinancial,setShowFinancial]=useState(false);
   const sourceData=useResource(jid&&result.data?"/api/jobs/"+jid+"/source-tables":null,2500,true);
@@ -274,18 +287,14 @@ function App(){
         {doc&&ACTIVE.has(jobStatus)&&<div className="notice"><span className="spinner"/> {label(jobStatus)} · {label(job.data?.stage)}. If the job stays queued, start the worker in a separate terminal.</div>}
         {canonical&&<><div className="metric-grid result-metrics"><Metric name="Document type" value={label(canonical.classification?.type)} detail={"Financial review: "+label(canonical.status)}/><Metric name="Source table rows" value={sourceData.data?.row_count??"—"} detail={rows.length+" interpreted financial rows"}/><Metric name="Balance checks" value={financial.count?financial.passed+"/"+(financial.passed+financial.mismatches+financial.unverifiable):"—"} detail={financial.mismatches+" mismatches · "+financial.status}/><Metric name="Intelligence" value={elapsed(result.data.metrics?.agent_seconds)} detail={"OCR "+elapsed(result.data.metrics?.ocr_seconds)+" · AI "+text(result.data.metrics?.ai_status)}/></div></>}
         {doc&&<div className="review-grid">
-          <PdfViewer key={doc.id} documentId={doc.id} pages={geometry.data?.pages||[]} rows={rows} documentEvidence={tab==="extracted"?(selected?.field?.bbox?[selected]:[]):tab==="document"?wholeEvidence:tab==="transactions"&&!showFinancial?sourceBoxes:null} page={page} setPage={setPage} selected={selected} onSelect={selectField}/>
+          <PdfViewer key={doc.id} documentId={doc.id} pages={geometry.data?.pages||[]} rows={rows} documentEvidence={wholeEvidence} page={page} setPage={setPage} selected={selected} onSelect={selectField}/>
           <section className="panel results-panel">
             <div className="panel-head"><div><h2>Extraction results</h2><small>Whole document, financial transactions and source evidence</small></div>{canonical&&<Badge value={canonical.status}/>}</div>
-            <div className="result-tabs" role="tablist" aria-label="Result views">{[["document","Document"],["extracted","Extracted"],["transactions","Transactions"],["json","JSON"],["text","Text"],["configure","Configure"],["review","Review"]].map(([k,v])=><button key={k} role="tab" aria-selected={tab===k} className={tab===k?"active":""} onClick={()=>{setSelected(null);setTab(k)}}>{v}</button>)}</div>
+            <div className="result-tabs" role="tablist" aria-label="Result views">{[["json","JSON"],["text","Text"],["configure","Configure"]].map(([k,v])=><button key={k} role="tab" aria-selected={tab===k} className={tab===k?"active":""} onClick={()=>{setSelected(null);setTab(k)}}>{v}</button>)}</div>
             {!canonical?<><ErrorLine error={result.error}/><Empty title={ACTIVE.has(jobStatus)?"Processing document":"Results not available"} detail="The extracted data will appear after the worker saves its result."/></>:
-              tab==="document"?<DocumentContent key={jid} content={pageContent.data} jobId={jid} error={pageContent.error} loading={pageContent.loading} onSelect={selectField} onPage={setPage} pageCount={geometry.data?.pages?.length||result.data?.metrics?.parsed_pages||1}/>:
-              tab==="extracted"?<><MetadataReview key={jid+":meta"} jobId={jid} jobStatus={jobStatus} onSaved={()=>docs.refresh()}/><AgentAnalysis key={jid+":agent"} jobId={jid} onSelect={selectAgentEvidence}/></>:
-              tab==="transactions"?(showFinancial?<><div className="tab-content" style={{maxHeight:"none"}}><div className="button-row"><button className="small-button" onClick={()=>{setSelected(null);setShowFinancial(false)}}>Source tables</button><button className="small-button content-active">Financial interpretation</button></div><p className="notice">Derived financial view, not the original table. May be incomplete or use an unsuitable validation strategy.</p></div><Transactions rows={rows} selected={selected} onSelect={selectField} page={page}/></>:<SourceTables resource={sourceData} selected={selected} onSelect={selectField} page={page} showFinancial={showFinancial} setShowFinancial={v=>{setSelected(null);setShowFinancial(v)}}/>):
               tab==="json"?<JsonView key={jid} jobId={jid} canonical={canonical}/>:
-              tab==="text"?<TextView key={jid} jobId={jid}/>:
-              tab==="configure"?<Configure mode={mode} setMode={setMode} profile={profile} setProfile={setProfile} busy={busy} hasDoc={!!doc} onRun={()=>action(async()=>{await post("/api/jobs",{document_id:doc.id,mode});docs.refresh();setTab("document");})}/>:
-              <div className="tab-content"><Approval key={jid} result={result.data} job={job.data} onDecision={decide} busy={busy}/><Quality canonical={canonical}/><details className="quality-card" style={{marginTop:"0.5rem"}}><summary>Debug: activity log</summary><Activity events={events.data} error={events.error}/></details></div>}
+              tab==="text"?<TextView key={jid} jobId={jid} onSelect={selectAgentEvidence}/>:
+              <Configure mode={mode} setMode={setMode} profile={profile} setProfile={setProfile} busy={busy} hasDoc={!!doc} onRun={()=>action(async()=>{await post("/api/jobs",{document_id:doc.id,mode});docs.refresh();setTab("json");})}/>}
             <ErrorLine error={geometry.error}/>
           </section>
         </div>}

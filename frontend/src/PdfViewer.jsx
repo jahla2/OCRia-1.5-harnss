@@ -157,10 +157,6 @@ export default function PdfViewer({documentId,pages,rows,documentEvidence,select
         {capture&&size&&<div className="region-overlay" onPointerDown={startRegion} onPointerMove={moveRegion} onPointerUp={e=>{moveRegion(e);drag.current=null}} onPointerCancel={()=>{drag.current=null;setRegion(null)}}>{region&&<div className="region-rectangle" style={{left:region[0]*100+"%",top:region[1]*100+"%",width:(region[2]-region[0])*100+"%",height:(region[3]-region[1])*100+"%"}}/>}</div>}
       </div>
     </div>
-    <div className="pdf-footer"><label className="inline"><input type="checkbox" checked={allBoxes} onChange={e=>setAllBoxes(e.target.checked)}/>{documentEvidence!=null?"All document boxes":"All field boxes"}</label>
-      {documentEvidence!=null
-        ?<span><i className="legend box-text-leg"/>Text <i className="legend box-block-leg"/>Block <i className="legend box-region-leg"/>Region <i className="legend box-cell-header-leg"/>Tbl header <i className="legend box-cell-row-leg"/>Tbl row <i className="legend box-cell-unassigned-leg"/>Unassigned <i className="legend box-image-leg"/>Image <i className="legend box-graphic-leg"/>Graphic <i className="legend box-shape-leg"/>Shape <i className="legend box-form-leg"/>Form <i className="legend box-annotation-leg"/>Note</span>
-        :<span><i className="legend exact"/>Direct / refined {<><i className="legend coarse"/>Shared span</>}</span>}</div>
     <div className="pdf-footer"><button className="small-button" disabled={!size} onClick={()=>{setCapture(v=>!v);setRegion(null);setCaptureError("");drag.current=null}}>{capture?"Exit capture":"Capture region"}</button>{capture&&<><small>Drag around a logo or illustration.</small><button className="small-button" disabled={!region||region[2]-region[0]<.005||region[3]-region[1]<.005} onClick={downloadRegion}>Download PNG</button></>}</div>
     {captureError&&<p className="notice">{captureError}</p>}
     {native&&size&&!canDraw&&<p className="notice">Overlay hidden: rotated page or source dimensions differ. Verify the original PDF manually.</p>}

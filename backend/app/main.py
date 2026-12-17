@@ -273,6 +273,51 @@ def create_app(root=None):
             raise HTTPException(422,"Model not in local allowlist")
         return run_agent(store,jid,body.prompt.strip(),body.mode,body.model)
 
+    @app.get("/api/jobs/{jid}/extracted")
+    def extracted_data(jid:str):
+        """Clean financial extraction — Mistral-style flat JSON for display."""
+        result=store.result(jid)
+        canonical=result["canonical"]
+        meta=metadata_view(jid)
+        candidates=meta.get("candidates",{}).get("fields",{})
+        def best(field):
+            vals=candidates.get(field,[])
+            return vals[0]["value"] if vals else None
+        doc_type=canonical.get("classification",{}).get("type","unknown")
+        out={"document_type":doc_type,"extraction_status":meta.get("candidates",{}).get("status","unverified")}
+        # Core identity fields — present for all doc types
+        for f in ("supplier","customer","currency","document_date","period_start","period_end"):
+            v=best(f)
+            if v:
+                out[f]=v
+        # Doc-type specific reference fields
+        for f in ("invoice_number","credit_note_number","purchase_order_number","balance_due","total"):
+            v=best(f)
+            if v:
+                out[f]=v
+        # Line items from canonical statements/rows
+        line_items=[]
+        for statement in canonical.get("statements",[]):
+            for row in statement.get("rows",[]):
+                fields=row.get("fields",{})
+                def fv(k):
+                    return fields.get(k,{}).get("text") if isinstance(fields.get(k),dict) else None
+                item={k:v for k,v in {
+                    "date":fv("date"),
+                    "document_number":fv("document_number") or fv("reference"),
+                    "your_reference":fv("your_reference"),
+                    "due_date":fv("due_date"),
+                    "amount":fv("amount") or fv("invoice_amount"),
+                    "payment":fv("payment"),
+                    "balance":fv("balance"),
+                    "type":fv("type"),
+                }.items() if v}
+                if item:
+                    line_items.append(item)
+        if line_items:
+            out["line_items"]=line_items
+        return out
+
     @app.get("/api/jobs/{jid}/source-tables")
     def original_tables(jid:str):
         native,_=native_for(store,jid)

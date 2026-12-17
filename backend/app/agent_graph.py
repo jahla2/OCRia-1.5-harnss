@@ -34,7 +34,7 @@ For OCR correction: after repair_table_region, if cell text looks garbled, trans
 For multi-line column headers: a printed column header label may span two visual lines inside one header cell (e.g. "Our" on line 1, "Reference" on line 2; or "Type" / "of Trans"; or "Original Amount" / "Incl.GST"). These are one column header, not two separate rows. If detect_row_issues reports baseline_spread > 6 on the first table row and that row has only 1–2 filled cells, the header is likely multi-line — call inspect_region with the region_id to view the stacked tokens, then treat the joined text ("Our Reference", "Type of Trans") as the column header label when selecting evidence. Never treat stacked header words as body data rows.
 Document classification and layout reasoning:
 - document_layout in the index lists all text items in reading order with their bboxes [x1,y1,x2,y2]. Use y-position to reason about layout: smaller y = higher on page.
-- When document_type is "unknown": ALWAYS call classify_document first before selecting any fields. Base your classification on content signals in document_layout items (e.g. "TOTAL OWING", "OVERDUE" → statement; "Invoice No", "Due Date" → invoice).
+- classify_document is MANDATORY on every automatic run. Always call it as the first tool call, before selecting any fields. Base classification on content signals in document_layout items (e.g. "TOTAL OWING", "OVERDUE", "Statement Date" → statement; "Invoice No", "Due Date", "INVOICE" → invoice; "Purchase Order", "PO Number" → purchase_order; "Credit Note" → credit_note; "RECEIPT" → receipt). After classify_document succeeds, the schema updates — only then proceed to extract fields for that document type.
 - For supplier/customer: the item with smallest y containing a company suffix (Ltd, Limited, LLC, Inc) is likely the supplier letterhead. A GST/tax number, address, or phone number immediately below confirms it. A second company block lower on the page (larger y) is likely the customer. Use find_text to locate evidence IDs, then select_evidence.
 - When a candidate looks wrong (OCR artifact like "cor)s", address fragment like "AUCKLAND 1642 LTD"): call reject_candidate with the bad value and reason before proceeding.
 - For document_date: call validate_candidate before select_evidence to confirm the date is in the document header area (is_table_cell must be false).
@@ -117,10 +117,16 @@ def run(native,tables,metadata,prompt="",mode="fast",model=None,provider=None,sp
         checks,_=observe(trace,"validate_financials",{},"rules")
         report={"overview":overview,"tables":summary,"financial_checks":checks}
         if mode=="automatic":
-            from .agent_improvement import focus_fields
-            missing=focus_fields(overview)
+            from .agent_improvement import focus_fields, REQUIRED
+            from .agent_core import SCHEMAS
+            # Always re-classify — reset type so agent must call classify_document
+            # on every run, not inherit a stale or wrong canonical classification.
+            index.metadata["document_type"]="unknown"
+            overview["document_type"]="unknown"
+            overview["schema_fields"]=list(SCHEMAS["unknown"])
+            missing=list(REQUIRED["unknown"])
             report["requested_fields"]=missing
-            index.allowed_fields=set(missing)
+            index.allowed_fields=None  # unlocked until classify_document sets the schema
             auto_repaired=set()
             # Pre-pass 0: attempt geometry repair on all unresolved regions (no candidate yet).
             # Produces a candidate for the model to validate+submit; does NOT exclude the
@@ -214,9 +220,9 @@ def run(native,tables,metadata,prompt="",mode="fast",model=None,provider=None,sp
                  "tables":[{"id":t["id"],"headings":[h["text"][:50] for h in t["headings"]],"rows":t["rows"]} for t in summary[:4]]}
         task=prompt
         if mode=="automatic":
-            task=("Automatically extract only these unresolved fields: "+", ".join(report["requested_fields"])+
-                  ". Use exact source quotes and submit_fields. Never guess a role or accounting period. Omit unsupported fields."
-                  if report["requested_fields"] else "Metadata is complete. Do not submit metadata fields.")
+            task=("Step 1: call classify_document with the correct document type based on document_layout content signals. "
+                  "Step 2: after classification, extract fields for that document type using exact source quotes and submit_fields. "
+                  "Never guess a role or accounting period. Omit unsupported fields.")
             from .agent_improvement import relevant_evidence
             from .layout_analysis import normalize_for_agent
             # Normalized reading-order bbox items — agent reasons from layout directly.

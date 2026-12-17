@@ -81,21 +81,11 @@ export default function DocumentContent({content,jobId,loading,error,onSelect,on
   return <div className="tab-content full-content">
     <div className="document-summary"><div><h3>Whole document extraction</h3><p className="muted">Page {content.page} of {pageCount||"—"} · Native content, independent of financial validation</p></div><div className="button-row"><button className="small-button" disabled={content.page<=1} onClick={()=>onPage(content.page-1)}>Previous</button><button className="small-button" disabled={content.page>=pageCount} onClick={()=>onPage(content.page+1)}>Next</button></div></div>
     <div className="content-counts"><span>{items.length} text items</span><span>{blocks.length} layout blocks</span><span>{images.length} embedded images</span><span>{content.vector_graphics?.shapes?.length??0} vector shapes</span></div>
-    <div className="content-switch">{[["layout","Layout"],["text","Full text"],["items","Text evidence"],["images","Images & graphics"],["metadata","Metadata"]].map(([k,v])=><button key={k} className={"small-button "+(view===k?"content-active":"")} onClick={()=>setView(k)}>{v}</button>)}</div>
+    <div className="content-switch">{[["layout","Layout"],["text","Full text"],["images","Images & graphics"],["metadata","Metadata"]].map(([k,v])=><button key={k} className={"small-button "+(view===k?"content-active":"")} onClick={()=>setView(k)}>{v}</button>)}</div>
     {view!=="metadata"&&view!=="images"&&<input aria-label="Search page content" placeholder="Filter text, headings and blocks…" value={query} onChange={e=>setQuery(e.target.value)}/>}
     {view==="layout"&&<>
-      <p className="muted">Derived tables are separate from immutable native blocks and financial approval. Click reconstructed cells to locate observed evidence.</p>
-      {!content.automatic_analysis_ready&&<p className="notice">Waiting for automatic spatial analysis.</p>}
-      {content.automatic_analysis_ready&&!reconstructed.length&&<p className="notice">No derived table candidate was produced. The original layout below is uncorrected; inspect Agent analysis for repair diagnostics.</p>}
-      {reconstructed.filter(t=>matches(JSON.stringify(t))).map(t=><ReconstructedTable key={t.id} table={t} select={select}/>)}
-      <details open={!reconstructed.length}><summary>Original native layout ({blocks.length} blocks)</summary>
       {blocks.filter(b=>matches(JSON.stringify(b))).map((b,i)=>{const index=blocks.indexOf(b);return <article className="document-block" key={index}><button className="block-title" onClick={()=>select("block:"+index)}><span>{label(b.kind||"block")}</span><small>Block {index+1} · locate source</small></button>{Array.isArray(b.rows)?<Table block={b}/>:<p className="native-text">{rawText(b.text)||((b.lines||[]).map(l=>typeof l==="string"?l:rawText(l?.text)).join("\n"))||"No block text; see source geometry."}</p>}</article>})}
-      {!blocks.length&&<p className="notice">No layout blocks returned. Complete native page text is available below.</p>}
-      </details>
-      <details open={!reconstructed.length}><summary>Complete page text (including non-table content)</summary><pre className="full-text">{query?raw.split("\n").filter(matches).join("\n"):raw}</pre></details>
-      <details><summary>All native text items ({items.length}) — includes unassigned text</summary><div className="text-evidence-list">{items.map((item,i)=>({item,i})).filter(({item})=>matches(item.text)).map(({item,i})=><button key={i} className="text-item" onClick={()=>select("text:"+i)}><span>{rawText(item.text)||"Empty text item"}</span><small>#{i+1}</small></button>)}</div></details>
-      <GraphicCandidates graphics={graphics} jobId={jobId} select={select}/>
-      <h3>Embedded images</h3><ImageGrid images={images} jobId={jobId} select={select}/>
+      {!blocks.length&&<p className="notice">No layout blocks returned.</p>}
     </>}
     {view==="text"&&<pre className="full-text">{query?raw.split("\n").filter(matches).join("\n"):raw||"No text returned."}</pre>}
     {view==="items"&&<div className="text-evidence-list">{items.map((item,i)=>({item,i})).filter(({item})=>matches(item.text)).map(({item,i})=><button key={i} className="text-item" onClick={()=>select("text:"+i)}><span>{rawText(item.text)||"Empty text item"}</span><small>#{i+1}{boxOf(item.bbox||item)?" · locate source": " · no geometry"}</small></button>)}</div>}
