@@ -30,6 +30,7 @@ export function contentEvidence(content){
       rows.forEach((row,i)=>(row||[]).forEach((c,j)=>add("spatial:"+table.id+":"+section+":"+i+":"+j,"derived_cell",c.text,boxOf(c.bbox),c.source)));
     }
   }
+  (content.table_regions||[]).forEach(r=>add("region:"+r.id,"table_region",r.kind||"Table region",boxOf(r.bbox),{page,region_id:r.id}));
   (content.logo_candidates||[]).forEach(g=>add("graphic:"+g.id,"graphic_candidate","Header graphic candidate",boxOf(g.bbox),{page,graphic_id:g.id}));
   (content.vector_graphics?.shapes||[]).forEach((shape,i)=>add("shape:"+i,"vector_shape","Vector shape",boxOf(shape.bbox),{page,shape_index:i}));
   (content.form_fields||[]).forEach((f,i)=>add("form:"+i,"form_field",String(f.value??f.name??"Form field"),boxOf(f.rect||f.bbox),{page,form_field_index:i}));

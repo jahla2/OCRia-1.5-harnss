@@ -70,6 +70,42 @@ def unique_sorted(values,tol=1):
     return [median(g) for g in groups]
 
 
+def _split_token_at_cuts(t,cuts):
+    """Split a merged multi-word token across column boundaries.
+
+    Uses char-proportion to estimate each word's center position within the
+    token's bbox, then assigns words to columns by center.  Bbox of each
+    sub-token is sized to its assigned column to ensure it passes the
+    containment check.  Returns None when any word's center falls in a
+    near-zero-width column (<= 4 units) or no assignment is unique.
+    Sub-tokens are flagged as split_from_merged for provenance tracking.
+    """
+    words=t["text"].split()
+    if len(words)<2:return None
+    b=t["bbox"];width=b[2]-b[0]
+    if width<=0:return None
+    total=sum(len(w) for w in words)
+    if total==0:return None
+    col_widths=[r-l for l,r in zip(cuts,cuts[1:])]
+    # Estimate center of each word proportional to cumulative char offset.
+    sub=[];cum=0
+    for w in words:
+        half=cum+len(w)/2
+        cx=b[0]+width*(half/total)
+        cum+=len(w)
+        # Find column whose interval contains cx.
+        col=next((j for j,(l,r) in enumerate(zip(cuts,cuts[1:])) if l<=cx<r),None)
+        if col is None:return None
+        if col_widths[col]<=4:return None  # skip near-zero spurious column
+        # Clamp sub-token bbox to its column.
+        sl=max(b[0],cuts[col]);sr=min(b[2],cuts[col+1])
+        if sr<=sl:sl=cuts[col];sr=cuts[col+1]
+        sub.append({"col":col,"token":{**t,"text":w,"bbox":[sl,b[1],sr,b[3]],"split_from_merged":True}})
+    # All words must land in distinct, valid columns.
+    if len({s["col"] for s in sub})!=len(sub):return None
+    return [s["token"] for s in sub]
+
+
 def extract_lines(page,drawings=()):
     lines=[]
     for d in drawings:
@@ -185,7 +221,16 @@ def build_table(page,items,bounds,cuts,source_kind,method,horizontals=()):
         for t in g:
             b=t["bbox"]
             choices=[j for j,(l,r) in enumerate(zip(cuts,cuts[1:])) if b[0]>=l-.75 and b[2]<=r+.75 and l<=center(b)[0]<r]
-            if len(choices)!=1:extra.append(t)
+            if len(choices)!=1:
+                # Try splitting a merged multi-word token across column boundaries.
+                parts=_split_token_at_cuts(t,cuts)
+                if parts is not None:
+                    for s in parts:
+                        sb=s["bbox"]
+                        col=next(j for j,(l,r) in enumerate(zip(cuts,cuts[1:])) if sb[0]>=l-.75 and sb[2]<=r+.75 and l<=center(sb)[0]<r)
+                        buckets[col].append(s)
+                else:
+                    extra.append(t)
             else:buckets[choices[0]].append(t)
         # Different words may overlap due to duplicate source spans. Keep both
         # as unresolved, never concatenate incompatible evidence silently.
@@ -260,14 +305,95 @@ def ruled_regions(items,lines):
         if len(xs)<3 or bottom-top<12:continue
         # Thin, empty gutter bounded by two actual vertical rules separates
         # adjacent panels even if the PDF uses a shared horizontal line.
+        # A gap is only a true panel boundary when it is significantly wider
+        # than the median inter-column spacing observed in the same frame, AND
+        # the content on either side has incompatible column structure.
+        gaps=[(a,b,b-a) for a,b in zip(xs,xs[1:])]
+        if len(gaps)>=2:
+            median_gap=sorted(g for _,_,g in gaps)[len(gaps)//2]
+        else:
+            median_gap=gaps[0][2] if gaps else 1
         starts=[0]
-        for i,(a,b) in enumerate(zip(xs,xs[1:])):
-            if 0<i<len(xs)-2 and b-a<=5 and not any(overlap([a,top,b,bottom],t["bbox"])>0 for t in items):
+        for i,(a,b,gap) in enumerate(gaps):
+            if (0<i<len(xs)-2 and gap<=5 and
+                    gap<=max(5,median_gap*0.6) and
+                    not any(overlap([a,top,b,bottom],t["bbox"])>0 for t in items)):
                 starts.extend([i,i+1])
         starts.append(len(xs)-1)
         for k in range(0,len(starts)-1,2):
             cuts=xs[starts[k]:starts[k+1]+1]
             if len(cuts)>=3:regions.append(([cuts[0],top,cuts[-1],bottom],cuts,ys))
+    # Merge adjacent candidate regions that share equal vertical extents and a
+    # horizontal gap that is NOT wider than the median internal column spacing —
+    # indicating a false split at a double stroke or closely-spaced parallel
+    # rule, not a genuine panel boundary.
+    # A genuine panel has its own complete ruled frame; we only merge when the
+    # gap between the two panels is ≤ the smallest internal column gap observed
+    # in either panel, and the row content aligns across the boundary.
+    def _min_col_gap(cuts):
+        # Ignore near-zero double-stroke artifacts (≤5 units) when computing
+        # the minimum meaningful column width.  Double strokes from raster line
+        # detection appear as two cuts 1-3 units apart and must not block the
+        # merge of a panel pair separated by a 2-3 unit inter-panel gap.
+        if len(cuts)<2:return float("inf")
+        significant=[b-a for a,b in zip(cuts,cuts[1:]) if b-a>5]
+        return min(significant) if significant else float("inf")
+
+    merged=True
+    while merged:
+        merged=False
+        new_regions=[]
+        used=set()
+        for i,(b1,c1,y1) in enumerate(regions):
+            if i in used:continue
+            best=None
+            if not y1:
+                new_regions.append((b1,c1,y1))
+                used.add(i)
+                continue
+            for j,(b2,c2,y2) in enumerate(regions):
+                if j<=i or j in used:continue
+                if not y2:continue
+                # Same vertical extent (≤3 unit tolerance) and horizontally adjacent
+                gap=b2[0]-b1[2] if b2[0]>b1[2] else b1[0]-b2[2]
+                vert_match=(abs(b1[1]-b2[1])<=3 and abs(b1[3]-b2[3])<=3)
+                if not vert_match or gap<0:continue
+                # The gap must be ≤ the smallest internal column gap in either panel.
+                # This prevents merging genuinely separate ruled panels that happen
+                # to share the same top/bottom horizontal rules.
+                min_internal=min(_min_col_gap(c1),_min_col_gap(c2))
+                if gap>min_internal:continue
+                # Also require that the gap is small in absolute terms (≤5 units).
+                if gap>5:continue
+                # Check row alignment: items in both sides should share y-bands.
+                items1=[t for t in items if overlap(b1,t["bbox"])>0]
+                items2=[t for t in items if overlap(b2,t["bbox"])>0]
+                if items1 and items2:
+                    ys1={round(center(t["bbox"])[1]) for t in items1}
+                    ys2={round(center(t["bbox"])[1]) for t in items2}
+                    shared=sum(any(abs(y-y2v)<=4 for y2v in ys2) for y in ys1)
+                    if shared>=min(3,len(ys1)*.5):
+                        best=j
+                        break
+            if best is not None:
+                b2,c2,y2=regions[best]
+                left=b1 if b1[0]<b2[0] else b2
+                right=b2 if b1[0]<b2[0] else b1
+                cl=c1 if b1[0]<b2[0] else c2
+                cr=c2 if b1[0]<b2[0] else c1
+                merged_bbox=[left[0],min(b1[1],b2[1]),right[2],max(b1[3],b2[3])]
+                merged_cuts=unique_sorted(cl+cr,tol=2)
+                if len(merged_cuts) < 3 or any(b-a <= 1 for a,b in zip(merged_cuts, merged_cuts[1:])):
+                    new_regions.append((b1,c1,y1))
+                    used.add(i)
+                    continue  # don't merge — keep separate
+                merged_ys=unique_sorted(y1+y2)
+                new_regions.append((merged_bbox,merged_cuts,merged_ys))
+                used.add(i);used.add(best);merged=True
+            else:
+                new_regions.append((b1,c1,y1))
+                used.add(i)
+        regions=new_regions
     # Prefer real, larger non-overlapping frames over nested cell rectangles.
     return sorted(regions,key=lambda v:(-(v[0][2]-v[0][0])*(v[0][3]-v[0][1]),v[0][1],v[0][0]))
 
@@ -319,7 +445,7 @@ def split_semantic_panels(table):
     This is optional semantic post-processing; arbitrary table detection has
     already run. Ruled geometric regions are never split by header vocabulary.
     """
-    if table["method"]!="alignment" or table["role"]!="transaction_candidate":return [table]
+    if table["role"]!="transaction_candidate":return [table]
     roles=[role(c["text"]) for c in table["header"]]
     for i in range(3,len(roles)-1):
         if roles[i:]==["reference","balance"] and "reference" in roles[:i] and roles[i-1] in ("value","balance"):
@@ -356,3 +482,97 @@ def reconstruct_layout(page,items,lines=(),source_kind="native_text",strategy="a
         remaining=[t for t in items if not any(contains(c["bbox"],t["bbox"],1) for c in result)]
         if remaining:add(alignment_regions(remaining),"alignment",remaining)
     return sorted([part for t in result for part in split_semantic_panels(t)],key=lambda t:(t["bbox"][1],t["bbox"][0]))
+
+
+def rerun_with_cuts(reconstruction, new_cuts):
+    """Re-build a table candidate using caller-supplied column cut x-positions.
+
+    Takes an existing reconstruction dict (as stored in spatial["tables"]) and
+    a new list of cut x-values (floats, at least 2 cuts → 1 column, but
+    build_table requires ≥ 3 cuts → ≥ 2 columns).  Rebuilds using the same
+    page metadata, token set, bounding box and horizontal separators that
+    produced the original candidate.
+
+    Returns a new reconstruction dict on success, or raises ValueError with a
+    short diagnostic string on failure.  The returned dict uses a fresh id
+    derived from the original region bbox + ":corrected" so it never collides
+    with an existing candidate.
+    """
+    if not isinstance(new_cuts, list) or len(new_cuts) < 3:
+        raise ValueError("new_cuts must have at least 3 values (2 columns)")
+    try:
+        cuts = [float(x) for x in new_cuts]
+    except (TypeError, ValueError):
+        raise ValueError("new_cuts must be numeric")
+    cuts = sorted(set(cuts))
+    if len(cuts) < 3:
+        raise ValueError("new_cuts must contain at least 3 distinct x-values")
+    if any(b - a <= 0 for a, b in zip(cuts, cuts[1:])):
+        raise ValueError("new_cuts must be strictly increasing")
+
+    # Reconstruct the token list from evidence stored in the original candidate.
+    page_num = reconstruction.get("page")
+    if not isinstance(page_num, int):
+        raise ValueError("reconstruction missing page")
+
+    tokens = []
+    seen = set()
+    for row in [reconstruction.get("header", [])] + reconstruction.get("rows", []):
+        for c in row:
+            for ev in c.get("evidence", []):
+                eid = ev.get("id")
+                if eid and eid not in seen and ev.get("bbox") and ev.get("text", "").strip():
+                    seen.add(eid)
+                    tokens.append({
+                        "text": ev["text"],
+                        "bbox": ev["bbox"],
+                        "source": ev.get("source", {"page": page_num}),
+                        "evidence_id": eid,
+                    })
+    for u in reconstruction.get("unassigned", []):
+        for c in u.get("items", []):
+            for ev in c.get("evidence", []):
+                eid = ev.get("id")
+                if eid and eid not in seen and ev.get("bbox") and ev.get("text", "").strip():
+                    seen.add(eid)
+                    tokens.append({
+                        "text": ev["text"],
+                        "bbox": ev["bbox"],
+                        "source": ev.get("source", {"page": page_num}),
+                        "evidence_id": eid,
+                    })
+
+    if not tokens:
+        raise ValueError("no tokens recoverable from reconstruction")
+
+    bounds = reconstruction.get("bbox")
+    if not bounds or len(bounds) != 4:
+        raise ValueError("reconstruction missing bbox")
+    bounds = list(map(float, bounds))
+
+    page_stub = {"page": page_num}
+    source_kind = reconstruction.get("source_kind", "derived_word")
+    method = reconstruction.get("method", "corrected")
+
+    # Recover horizontal separators from row_bounds when available.
+    row_bounds = reconstruction.get("row_bounds") or []
+    header_bounds = reconstruction.get("header_bounds")
+    horizontals = []
+    if header_bounds:
+        horizontals.append(float(header_bounds[1]))
+    for rb in row_bounds:
+        if isinstance(rb, (list, tuple)) and len(rb) == 2:
+            horizontals.append(float(rb[0]))
+            horizontals.append(float(rb[1]))
+    horizontals = unique_sorted(horizontals)
+
+    result = build_table(page_stub, tokens, bounds, cuts, source_kind, "corrected", horizontals)
+    if result is None:
+        raise ValueError("build_table produced no result with the supplied cuts")
+
+    # Stamp the corrected candidate with a distinguishable id.
+    rid = reconstruction.get("region_id", region_id(page_num, bounds))
+    result["id"] = rid + ":corrected"
+    result["region_id"] = rid
+    result["parent_id"] = reconstruction.get("id")
+    return result

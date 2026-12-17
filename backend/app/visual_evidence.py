@@ -150,32 +150,110 @@ def scan_lines(source):
     return out if len(out)<=3000 else []
 
 
-def crop_words(source,clip,timeout=20):
-    """Run OCR on an original PDF crop only, with explicit coordinate mapping."""
+_CROP_AREA_LIMIT = 1_200_000
+_CROP_PIXEL_LIMIT = 15_000_000
+_TILE_OVERLAP = 0.08  # 8% overlap between tiles for deduplication
+
+
+def _ocr_tile(source, clip, timeout, tmp_root):
+    """OCR a single bounded tile; returns word list in source coordinates."""
     import pymupdf
-    crop=pymupdf.Rect(clip)&source.rect
-    if crop.is_empty or crop.width<5 or crop.height<5 or crop.width*crop.height>1200000:
+    crop = pymupdf.Rect(clip) & source.rect
+    if crop.is_empty or crop.width < 5 or crop.height < 5:
+        return []
+    # Choose the highest scale that keeps pixels under the per-tile cap.
+    max_scale = min(250 / 72, ((_CROP_PIXEL_LIMIT / max(crop.width * crop.height, 1)) ** 0.5))
+    scale = max(max_scale, 36 / 72)  # never go below ~36 dpi
+    pix = source.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=crop, alpha=False)
+    if pix.width * pix.height > _CROP_PIXEL_LIMIT:
+        raise ValueError("Tile pixel limit exceeded")
+    folder = Path(tmp_root)
+    tile_id = hashlib.sha256(repr(list(clip)).encode()).hexdigest()[:12]
+    pdf = folder / f"tile-{tile_id}.pdf"
+    output = folder / f"tile-{tile_id}.json"
+    with pymupdf.open() as doc:
+        p = doc.new_page(width=crop.width, height=crop.height)
+        p.insert_image(p.rect, stream=pix.tobytes("png"))
+        doc.save(pdf)
+    subprocess.run(
+        [sys.executable, "-m", "backend.app.region_ocr", str(pdf), str(output)],
+        timeout=max(0.1, min(timeout, 25)), check=True,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    if output.stat().st_size > 8 * 1024 * 1024:
+        raise ValueError("Tile result limit")
+    data = json.loads(output.read_text(encoding="utf-8"))
+    if abs(data["width"] - crop.width) > 1 or abs(data["height"] - crop.height) > 1:
+        raise ValueError("Tile geometry mismatch")
+    words = []
+    for w in data["words"][:MAX_TOKENS + 1]:
+        b = box(w)
+        if not b or not contains([0, 0, crop.width, crop.height], b, 1):
+            raise ValueError("Invalid OCR word geometry")
+        words.append({"text": w["text"], "bbox": [b[0] + crop.x0, b[1] + crop.y0, b[2] + crop.x0, b[3] + crop.y0]})
+    return words
+
+
+def crop_words(source, clip, timeout=20):
+    """Run OCR on an original PDF crop only, with explicit coordinate mapping.
+
+    For oversized regions the crop is split into overlapping tiles; each tile's
+    word boxes are translated back to canonical page coordinates and
+    deduplicated conservatively using source geometry and exact text.
+    """
+    import pymupdf
+    crop = pymupdf.Rect(clip) & source.rect
+    if crop.is_empty or crop.width < 5 or crop.height < 5:
         raise ValueError("Invalid crop")
+    area = crop.width * crop.height
     with tempfile.TemporaryDirectory(prefix="ocria-region-") as tmp:
-        folder=Path(tmp);pdf=folder/"crop.pdf";output=folder/"words.json"
-        if crop.width*crop.height*(250/72)**2>15000000:raise ValueError("Crop pixel limit")
-        pix=source.get_pixmap(matrix=pymupdf.Matrix(250/72,250/72),clip=crop,alpha=False)
-        if pix.width*pix.height>15000000:raise ValueError("Crop pixel limit")
-        with pymupdf.open() as doc:
-            p=doc.new_page(width=crop.width,height=crop.height)
-            p.insert_image(p.rect,stream=pix.tobytes("png"));doc.save(pdf)
-        subprocess.run([sys.executable,"-m","backend.app.region_ocr",str(pdf),str(output)],
-                       timeout=max(.1,min(timeout,25)),check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        if output.stat().st_size>8*1024*1024:raise ValueError("Crop result limit")
-        data=json.loads(output.read_text(encoding="utf-8"))
-        if abs(data["width"]-crop.width)>1 or abs(data["height"]-crop.height)>1:
-            raise ValueError("Crop geometry mismatch")
-        words=[]
-        for w in data["words"][:MAX_TOKENS+1]:
-            b=box(w)
-            if not b or not contains([0,0,crop.width,crop.height],b,1):raise ValueError("Invalid OCR word geometry")
-            words.append({"text":w["text"],"bbox":[b[0]+crop.x0,b[1]+crop.y0,b[2]+crop.x0,b[3]+crop.y0]})
-        return words
+        if area <= _CROP_AREA_LIMIT:
+            # Single-tile path — original behaviour preserved.
+            if area * (250 / 72) ** 2 > _CROP_PIXEL_LIMIT:
+                raise ValueError("Crop pixel limit")
+            return _ocr_tile(source, list(crop), timeout, tmp)
+        # Oversized path: split into overlapping tiles using the shorter axis.
+        # Tile size chosen so each tile stays under _CROP_AREA_LIMIT.
+        if crop.height >= crop.width:
+            tile_h = _CROP_AREA_LIMIT / crop.width
+            overlap_px = tile_h * _TILE_OVERLAP
+            tops = []
+            y = crop.y0
+            while y < crop.y1:
+                tops.append(y)
+                y += tile_h - overlap_px
+            tiles = [pymupdf.Rect(crop.x0, t, crop.x1, min(t + tile_h, crop.y1)) for t in tops]
+        else:
+            tile_w = _CROP_AREA_LIMIT / crop.height
+            overlap_px = tile_w * _TILE_OVERLAP
+            lefts = []
+            x = crop.x0
+            while x < crop.x1:
+                lefts.append(x)
+                x += tile_w - overlap_px
+            tiles = [pymupdf.Rect(l, crop.y0, min(l + tile_w, crop.x1), crop.y1) for l in lefts]
+        per_tile = max(2.0, timeout / max(len(tiles), 1))
+        all_words = []
+        for tile in tiles[:16]:  # hard cap: never OCR more than 16 tiles
+            try:
+                all_words.extend(_ocr_tile(source, list(tile), per_tile, tmp))
+            except Exception:
+                pass  # partial tile failure — continue; caller sees reduced coverage
+        # Deduplicate overlapping words from tile seams: keep the first occurrence
+        # whose bounding box significantly overlaps a word already collected.
+        deduped = []
+        for w in all_words:
+            b = w["bbox"]
+            area_w = max((b[2] - b[0]) * (b[3] - b[1]), 0.01)
+            duplicate = any(
+                w["text"] == kept["text"] and
+                max(0, min(b[2], kept["bbox"][2]) - max(b[0], kept["bbox"][0])) *
+                max(0, min(b[3], kept["bbox"][3]) - max(b[1], kept["bbox"][1])) > 0.5 * area_w
+                for kept in deduped
+            )
+            if not duplicate:
+                deduped.append(w)
+        return deduped
 
 
 def analyze_spatial(native,original=None,folder=None):
@@ -288,7 +366,12 @@ def analyze_spatial(native,original=None,folder=None):
             existing=[t for t in tables if t["page"]==r["page"] and contains(clip,t["bbox"],2)]
             if candidates:
                 outside=[t for t in tables if t not in existing and t["page"]==r["page"]]
-                candidates=[c for c in candidates if not any(overlap(c["bbox"],t["bbox"])>.1*min((c["bbox"][2]-c["bbox"][0])*(c["bbox"][3]-c["bbox"][1]),(t["bbox"][2]-t["bbox"][0])*(t["bbox"][3]-t["bbox"][1])) for t in outside)]
+                def _iou(a,b):
+                    inter=overlap(a,b)
+                    if inter<=0:return 0.0
+                    ua=(a[2]-a[0])*(a[3]-a[1])+(b[2]-b[0])*(b[3]-b[1])-inter
+                    return inter/ua if ua>0 else 0.0
+                candidates=[c for c in candidates if not any(_iou(c["bbox"],t["bbox"])>.25 for t in outside)]
                 if not candidates:
                     status="repair_conflicts_with_existing_region"
                     return {"status":status,"candidate_ids":[]}

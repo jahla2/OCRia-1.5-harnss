@@ -5,6 +5,22 @@ import {compatibleGeometry,evidenceOnPage,label} from "./model.mjs";
 import {Icon} from "./icons.jsx";
 GlobalWorkerOptions.workerSrc=workerUrl;
 
+const KIND_CLASS={
+  text:"box-text",
+  block:"box-block",
+  line:"box-block",
+  derived_cell:"box-cell-row",
+  "derived_cell:header":"box-cell-header",
+  "derived_cell:row":"box-cell-row",
+  "derived_cell:unassigned":"box-cell-unassigned",
+  table_region:"box-region",
+  image:"box-image",
+  graphic_candidate:"box-graphic",
+  vector_shape:"box-shape",
+  form_field:"box-form",
+  annotation:"box-annotation",
+};
+
 export default function PdfViewer({documentId,pages,rows,documentEvidence,selected,page,setPage,onSelect}){
   const [doc,setDoc]=useState(null),[error,setError]=useState(""),[renderError,setRenderError]=useState("");
   const [scale,setScale]=useState(1),[size,setSize]=useState(null),[allBoxes,setAllBoxes]=useState(true);
@@ -129,8 +145,12 @@ export default function PdfViewer({documentId,pages,rows,documentEvidence,select
         <div ref={host} className="canvas-host"/>
         {canDraw&&!capture&&<svg className="evidence-layer" viewBox={"0 0 "+native.width+" "+native.height} preserveAspectRatio="none" aria-label="Extracted source evidence">
           {visible.map(e=>{const b=e.field.bbox;const chosen=e.key===selected?.key;
+            const isDoc=e.key.startsWith("document:");
+            let docKind=e.role;
+            if(isDoc&&e.role==="derived_cell"){const m=e.key.match(/spatial:[^:]+:([^:]+):/);if(m)docKind="derived_cell:"+m[1];}
+            const kindClass=isDoc?KIND_CLASS[docKind]||KIND_CLASS[e.role]||"box-text":(["shared_source_span","fragment_union"].includes(e.field.evidence_status)?"coarse-box":"exact-box");
             return <rect key={e.key} x={b[0]} y={b[1]} width={b[2]-b[0]} height={b[3]-b[1]}
-              className={(["shared_source_span","fragment_union"].includes(e.field.evidence_status)?"coarse-box":"exact-box")+(chosen?" chosen-box":"")}
+              className={kindClass+(chosen?" chosen-box":"")}
               data-selected={chosen} onClick={()=>onSelect(e.row,e.role)}><title>{label(e.role)+": "+e.field.text}</title></rect>
           })}
         </svg>}
@@ -138,7 +158,9 @@ export default function PdfViewer({documentId,pages,rows,documentEvidence,select
       </div>
     </div>
     <div className="pdf-footer"><label className="inline"><input type="checkbox" checked={allBoxes} onChange={e=>setAllBoxes(e.target.checked)}/>{documentEvidence!=null?"All document boxes":"All field boxes"}</label>
-      <span><i className="legend exact"/>{documentEvidence!=null?"Native content":"Direct / refined"} {documentEvidence==null&&<><i className="legend coarse"/>Shared span</>}</span></div>
+      {documentEvidence!=null
+        ?<span><i className="legend box-text-leg"/>Text <i className="legend box-block-leg"/>Block <i className="legend box-region-leg"/>Region <i className="legend box-cell-header-leg"/>Tbl header <i className="legend box-cell-row-leg"/>Tbl row <i className="legend box-cell-unassigned-leg"/>Unassigned <i className="legend box-image-leg"/>Image <i className="legend box-graphic-leg"/>Graphic <i className="legend box-shape-leg"/>Shape <i className="legend box-form-leg"/>Form <i className="legend box-annotation-leg"/>Note</span>
+        :<span><i className="legend exact"/>Direct / refined {<><i className="legend coarse"/>Shared span</>}</span>}</div>
     <div className="pdf-footer"><button className="small-button" disabled={!size} onClick={()=>{setCapture(v=>!v);setRegion(null);setCaptureError("");drag.current=null}}>{capture?"Exit capture":"Capture region"}</button>{capture&&<><small>Drag around a logo or illustration.</small><button className="small-button" disabled={!region||region[2]-region[0]<.005||region[3]-region[1]<.005} onClick={downloadRegion}>Download PNG</button></>}</div>
     {captureError&&<p className="notice">{captureError}</p>}
     {native&&size&&!canDraw&&<p className="notice">Overlay hidden: rotated page or source dimensions differ. Verify the original PDF manually.</p>}

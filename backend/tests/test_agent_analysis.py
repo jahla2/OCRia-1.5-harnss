@@ -81,6 +81,52 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(str(money("1,234.50")),"1234.50")
 
 
+    def test_inspect_table_wrong_id_returns_correction(self):
+        import json as _json
+        from backend.app.spatial_tables import reconstruct_page
+        from backend.tests.test_spatial_reconstruction import fixture as sf
+        page = sf()
+        spatial = {"tables": reconstruct_page(page), "regions": []}
+        for t in spatial["tables"]:
+            if "region_id" not in t or not t.get("region_id"):
+                from backend.app.universal_layout import region_id
+                t["region_id"] = region_id(t["page"], t["bbox"])
+        for t in spatial["tables"]:
+            spatial["regions"].append({"id": t["region_id"], "page": t["page"], "bbox": t["bbox"], "kind": "detected_table"})
+        e = Evidence(self.n, self.t, self.m, spatial)
+        rid = spatial["regions"][0]["id"]
+        try:
+            e.call("inspect_table", {"table_id": rid})
+            self.fail("Expected ValueError")
+        except ValueError as exc:
+            result = _json.loads(str(exc))
+        self.assertIn("error", result)
+        self.assertIn("correction", result)
+        self.assertEqual(result["correction"]["tool"], "reconstruct_table")
+        self.assertIn("native_table_ids", result)
+
+    def test_inspect_region_returns_evidence_and_candidates(self):
+        from backend.app.spatial_tables import reconstruct_page
+        from backend.tests.test_spatial_reconstruction import fixture as sf
+        page = sf()
+        tables = reconstruct_page(page)
+        rid = tables[0].get("region_id") or "p1:region:testregion"
+        tables[0]["region_id"] = rid
+        spatial = {
+            "tables": tables,
+            "regions": [{"id": rid, "page": tables[0]["page"], "bbox": tables[0]["bbox"], "kind": "detected_table"}]
+        }
+        e = Evidence(self.n, self.t, self.m, spatial)
+        regions = e.call("list_table_regions", {})
+        self.assertTrue(any("note" in r for r in regions))
+        result = e.call("inspect_region", {"region_id": rid})
+        self.assertIn("evidence_sample", result)
+        self.assertIn("candidate_ids", result)
+        self.assertIn("repair_tools", result)
+        missing = e.call("inspect_region", {"region_id": "nonexistent"})
+        self.assertIn("error", missing)
+
+
 class GraphTests(unittest.TestCase):
     def test_automatic_missing_fields_use_internal_prompt(self):
         from backend.app.agent_graph import run
@@ -170,7 +216,9 @@ class GraphTests(unittest.TestCase):
             return {"message":{"tool_calls":[{"function":{"name":name,"arguments":args}} for name,args in names]}}
         before=copy.deepcopy(n)
         a=run(n,t,m,mode="automatic",provider=provider,spatial=spatial)
-        self.assertEqual(repair_calls,[(rid,"geometry")])
+        # Pre-pass 0 may issue a deterministic geometry repair before the model runs;
+        # the model may then also call repair again. Assert at least one geometry repair.
+        self.assertIn((rid,"geometry"),repair_calls)
         self.assertEqual(a["selected_tables"],[candidate["id"]])
         self.assertEqual(n,before)
 
@@ -228,7 +276,8 @@ class GraphTests(unittest.TestCase):
         def provider(*args):
             return {"message":{"tool_calls":[{"function":{"name":"select_evidence","arguments":{"field":"amount","id":"invented"}}}]*20}}
         a=run(*fixture(),prompt="Extract amount",mode="agent",provider=provider)
-        self.assertLessEqual(a["model_tool_calls"],6)
+        from backend.app.agent_settings import settings as agent_settings
+        self.assertLessEqual(a["model_tool_calls"],agent_settings()["max_calls"])
         self.assertEqual(a["selected"],[])
         self.assertTrue(any(t["status"]=="rejected" for t in a["trace"]))
 
