@@ -76,6 +76,8 @@ def execute(store,jid,prompt="",mode="fast",model=None,kind="prompt",native=None
         spatial=analyze_spatial(native,original if valid else None,store.artifacts(jid))
         if not valid:
             spatial["diagnostics"].append({"stage":"source_identity","status":"unavailable_or_changed"})
+        if valid:
+            spatial["pdf_path"]=str(original)
         spatial["elapsed_ms"]=round((time.monotonic()-started)*1000,3)
     analysis=run(native,source_tables(native),metadata,prompt,"automatic" if kind=="automatic" else mode,model,spatial=spatial,config=cfg)
     analysis["config_signature"]=config_signature(cfg)

@@ -61,6 +61,9 @@ class Evidence:
         self.logo_candidates = (spatial or {}).get('logo_candidates', [])
         self.allowed_fields = None
         self._search = []
+        # Vision correction — set by agent_graph when provider supports vision
+        self.vision_fn = None   # callable(prompt, image_b64) -> str
+        self.pdf_path = None    # original PDF path for region rendering
         for p in native.get("pages", []):
             n = p["page"]
             self.pages.append({"page": n, "width": p.get("width"), "height": p.get("height")})
@@ -631,5 +634,53 @@ class Evidence:
                     "sparse_rows": sparse_rows[:10],
                     "separator_candidates": sep_candidates[:10],
                     "issues": issues}
+
+        if name == "verify_cell_visual" and set(args) == {"region_id"} and isinstance(args.get("region_id"), str):
+            rid = args["region_id"]
+            if self.vision_fn is None or self.pdf_path is None:
+                return {"error": "Vision correction not available for this provider or session"}
+            r = next((r for r in self.spatial.get("regions", []) if r["id"] == rid), None)
+            if r is None:
+                return {"error": "Unknown region_id", "valid_region_ids": [x["id"] for x in self.spatial.get("regions", [])[:8]]}
+            # Get best available candidate for this region to show current OCR text
+            candidate = next((t for t in self.reconstructions.values() if t.get("region_id") == rid), None)
+            ocr_rows = []
+            if candidate:
+                for row in candidate.get("rows", [])[:20]:
+                    ocr_rows.append([c.get("text", "") for c in row])
+            try:
+                from .pdf_region_crop import crop_region_b64
+                image_b64 = crop_region_b64(self.pdf_path, r["page"], r["bbox"])
+            except Exception as exc:
+                return {"error": "Region render failed: " + str(exc)}
+            ocr_text = "\n".join(" | ".join(row) for row in ocr_rows) if ocr_rows else "(no OCR candidate yet)"
+            prompt = (
+                "You are verifying OCR output for a table region extracted from a financial document.\n"
+                "Below is the OCR-extracted text for this region (columns separated by |):\n\n"
+                + ocr_text + "\n\n"
+                "Look at the image carefully. For each row, correct any OCR errors you find "
+                "(wrong characters, merged words, missing spaces, transposed digits). "
+                "Return ONLY the corrected table rows in the same format: one row per line, columns separated by |. "
+                "If a row looks correct, return it unchanged. Do not add commentary or extra rows."
+            )
+            try:
+                corrected_text = self.vision_fn(prompt, image_b64)
+            except Exception as exc:
+                return {"error": "Vision call failed: " + str(exc)}
+            # Parse corrected rows back into structured output
+            corrected_rows = []
+            for line in corrected_text.strip().splitlines():
+                cols = [c.strip() for c in line.split("|")]
+                if any(cols):
+                    corrected_rows.append(cols)
+            return {
+                "region_id": rid,
+                "page": r["page"],
+                "ocr_row_count": len(ocr_rows),
+                "corrected_row_count": len(corrected_rows),
+                "corrected_rows": corrected_rows[:40],
+                "status": "vision_corrected",
+                "note": "These are vision-corrected suggestions. Use submit_table with the original candidate ID to display the reconstructed table; corrected text is advisory.",
+            }
 
         raise ValueError("Unknown tool, invalid arguments or unexposed evidence")

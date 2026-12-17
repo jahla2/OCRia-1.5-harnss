@@ -93,7 +93,9 @@
   },
   "studio_agent": {
     "enabled": true,
-    "model": "qwen3.5:0.8b",
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "deepseek_api_key": "",
     "allowed_models": [
       "qwen3.5:0.8b",
       "qwen3.5:2b",
@@ -106,8 +108,8 @@
     "max_rounds": 5,
     "automatic_rounds": 6,
     "max_calls": 10,
-    "timeout_seconds": 30,
-    "budget_seconds": 45,
+    "timeout_seconds": 60,
+    "budget_seconds": 90,
     "keep_alive": "30m",
     "temperature": 0,
     "think": false

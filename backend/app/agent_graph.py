@@ -9,6 +9,7 @@ from typing import TypedDict
 from .agent_core import Evidence, VERSION
 from .agent_settings import settings, options
 from .ollama_client import ollama_chat, TOOLS, NoRedirect
+from .deepseek_client import deepseek_chat
 
 os.environ["LANGSMITH_TRACING"]="false"
 os.environ["LANGCHAIN_TRACING"]="false"
@@ -26,6 +27,7 @@ For column structure verification: call verify_column_assignments to check bbox 
 If overlap_count > 0 in verify_column_assignments results: overlapping_tokens lists words whose bounding box physically crosses a column cut. Each entry shows assigned_col, neighbor_col, crossed_cuts, and overlap_px. Use this to decide whether to shift the cut (call suggest_column_cuts then apply_column_correction) or accept the assignment. Never assign a word to two columns. If the overlap is minor (overlap_px < 3) and center_x is clearly inside the assigned column, accept it. If center_x is near or past a cut, the word belongs in the neighbor column — adjust cuts accordingly.
 If unassigned count is high, call suggest_column_cuts to get a data-driven cut list, then apply_column_correction with the new cuts. Always verify the new candidate with reconstruct_table before submit_table. Never fabricate cut values; only use values returned by suggest_column_cuts or observed from the evidence.
 For multi-line rows: detect_row_issues reports rows where token baselines differ by more than 6 units (baseline_spread). These are genuine multi-line cells, not separate rows. Do not split them. If the reconstructed row count is lower than expected_row_count, the table likely has merged rows — call repair_table_region with strategy ocr to recover word-level bounding boxes, then re-verify.
+For OCR correction: after repair_table_region, if cell text looks garbled, transposed digits, merged words, or wrong characters, call verify_cell_visual with the region_id. It renders the original PDF image and returns vision-corrected rows. Use the corrected text to verify your field selections — do not submit corrected text as invented values, only use it to confirm or select the correct original evidence ID.
 All selected fields are unverified suggestions. If evidence is insufficient, leave the field unselected.
 Do not output a narrative answer: the application displays tool results and selected evidence.
 You cannot modify, delete, approve, reconcile or send documents anywhere."""
@@ -48,11 +50,23 @@ class State(TypedDict,total=False):
 def run(native,tables,metadata,prompt="",mode="fast",model=None,provider=None,spatial=None,config=None):
     cfg=config or settings()
     model=model or cfg["model"]
-    provider=provider or (lambda m,msg,t: ollama_chat(m,msg,t,config=cfg))
-    if mode not in ("fast","agent","automatic") or model not in cfg["allowed_models"] or len(prompt)>1000:
+    _cloud=cfg.get("provider","ollama")!="ollama"
+    _key=cfg.get("deepseek_api_key","") if _cloud else ""
+    if provider is None:
+        if _cloud:
+            provider=lambda m,msg,t: deepseek_chat(m,msg,t,api_key=_key)
+        else:
+            provider=lambda m,msg,t: ollama_chat(m,msg,t,config=cfg)
+    if mode not in ("fast","agent","automatic") or (not _cloud and model not in cfg["allowed_models"]) or len(prompt)>1000:
         raise ValueError("Invalid agent configuration")
     started=time.monotonic()
     index=Evidence(native,tables,metadata,spatial)
+    # Wire vision correction when DeepSeek provider is active
+    if _cloud and _key:
+        from .deepseek_client import deepseek_vision
+        index.vision_fn=lambda p,img: deepseek_vision(p,img,api_key=_key,timeout=cfg["timeout_seconds"])
+    if spatial and spatial.get("pdf_path"):
+        index.pdf_path=spatial["pdf_path"]
     deadline=started+cfg["budget_seconds"]
     max_rounds=cfg["automatic_rounds"] if mode=="automatic" else cfg["max_rounds"]
     max_calls=cfg["max_calls"]
@@ -195,8 +209,11 @@ def run(native,tables,metadata,prompt="",mode="fast",model=None,provider=None,sp
         trace=list(state["trace"])
         if state["rounds"]>=max_rounds or state["calls"]>=max_calls or deadline-time.monotonic()<.25:
             return {"done":True,"model_status":"budget_reached"}
-        if not LOCAL_MODEL_LOCK.acquire(blocking=False):
-            return {"done":True,"model_status":"model_busy"}
+        _lock_acquired=False
+        if not _cloud:
+            if not LOCAL_MODEL_LOCK.acquire(blocking=False):
+                return {"done":True,"model_status":"model_busy"}
+            _lock_acquired=True
         t=time.monotonic()
         try:
             reply=provider(model,state["messages"],min(cfg["timeout_seconds"],max(.25,deadline-time.monotonic())))
@@ -228,7 +245,8 @@ def run(native,tables,metadata,prompt="",mode="fast",model=None,provider=None,sp
             trace.append({"tool":"ollama_chat","origin":"model","status":status,"error_code":type(exc).__name__,"elapsed_ms":round((time.monotonic()-t)*1000,3)})
             return {"done":True,"trace":trace,"model_status":status}
         finally:
-            LOCAL_MODEL_LOCK.release()
+            if _lock_acquired:
+                LOCAL_MODEL_LOCK.release()
 
     def act(state):
         trace=list(state["trace"])

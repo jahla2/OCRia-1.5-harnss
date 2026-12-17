@@ -33,6 +33,7 @@ TOOLS=[
     tool("apply_column_correction","Re-build a reconstruction candidate with new column cut x-positions. Accepts the existing table_id and a cuts list (≥3 floats). Returns new_table_id or error.",{"table_id":S,"cuts":{"type":"array","minItems":3,"items":{"type":"number"}}},["table_id","cuts"]),
     tool("detect_row_issues","Find structural row problems: multi-line rows (multiple distinct baselines in a band), sparse rows (many empty cells), row count vs expected, and tokens that may be misclassified row separators.",{"table_id":S},["table_id"]),
     tool("inspect_reconstruction_rows","Read up to 6 rows of a reconstruction candidate starting at offset; use for paginated inspection of large reconstructed tables",{"table_id":S,"offset":I},["table_id"]),
+    tool("verify_cell_visual","Send a table region image to the vision model for OCR correction. Renders the region bbox from the original PDF and asks the model to correct OCR errors. Returns corrected rows as text. Use after repair_table_region when cell text looks wrong or garbled.",{"region_id":S},["region_id"]),
 ]
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
