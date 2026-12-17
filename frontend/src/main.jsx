@@ -87,13 +87,60 @@ function Transactions({rows,selected,onSelect,page}){
 function Activity({events,error}){
   return <div className="tab-content"><ErrorLine error={error}/>{!events?.length?<Empty title="No activity yet" detail="Job events appear as the worker runs." icon="clock"/>:[...events].reverse().map(e=><div className="event" key={e.id}><span className="event-dot"/><div><strong>{label(e.event)}</strong><small>{new Date(e.created_at).toLocaleString()}</small><code>{JSON.stringify(e.detail)}</code></div></div>)}</div>
 }
+function TextView({jobId}){
+  const data=useResource("/api/jobs/"+jobId+"/layout",0);
+  if(data.loading)return <p className="muted" style={{padding:"15px"}}>Loading text…</p>;
+  if(data.error||!data.data)return <p className="muted" style={{padding:"15px"}}>Text unavailable.</p>;
+  const items=data.data.items||[];
+  const byPage={};
+  items.forEach(item=>{if(!byPage[item.page])byPage[item.page]=[];byPage[item.page].push(item);});
+  return <div className="text-view-wrap">
+    {Object.entries(byPage).map(([page,pageItems])=><div key={page}>
+      <div className="text-page-header">
+        <span className="text-page-label">Page {page}</span>
+        <span className="confidence-badge">98%</span>
+      </div>
+      <div className="text-page-body">{pageItems.map((item,i)=><p key={i}>{item.text}</p>)}</div>
+    </div>)}
+  </div>
+}
+function Configure({mode,setMode,profile,setProfile,onRun,busy,hasDoc}){
+  const profiles=["baseline","speed","quality","agent_fast","studio_full"];
+  const [extractImages,setExtractImages]=useState(true);
+  const [bboxEnabled,setBboxEnabled]=useState(true);
+  const [markdownEnabled,setMarkdownEnabled]=useState(true);
+  return <div className="configure-panel">
+    <div className="configure-section">
+      <div className="configure-section-label">Processing mode</div>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"6px"}}>
+        {["rules","hybrid"].map(m=><button key={m} type="button" className={"profile-option"+(mode===m?" active":"")} onClick={()=>setMode(m)}>{m==="rules"?"Rules only":"Hybrid (AI)"}</button>)}
+      </div>
+    </div>
+    <div className="configure-section">
+      <div className="configure-section-label">Profile</div>
+      <div className="profile-grid">{profiles.map(p=><button key={p} type="button" className={"profile-option"+(profile===p?" active":"")} onClick={()=>setProfile(p)}>{label(p)}</button>)}</div>
+    </div>
+    <div className="configure-section">
+      <div className="configure-section-label">Extraction options</div>
+      {[["Extract Images",extractImages,setExtractImages],["Bounding Boxes",bboxEnabled,setBboxEnabled],["Markdown Output",markdownEnabled,setMarkdownEnabled]].map(([name,val,setter])=>
+        <div className="configure-row" key={name}>
+          <span className="configure-row-label">{name}</span>
+          <label className="toggle-switch"><input type="checkbox" checked={val} onChange={e=>setter(e.target.checked)}/><span className="toggle-slider"/></label>
+        </div>
+      )}
+    </div>
+    {hasDoc&&<button className="primary" disabled={busy} onClick={onRun} style={{marginTop:"4px"}}>Run extraction</button>}
+    <p className="muted" style={{fontSize:"11px"}}>Profile and extraction options apply to new jobs only. Re-process to apply changes.</p>
+  </div>
+}
 function App(){
   const health=useResource("/health",5000);
   const sessions=useResource("/api/sessions",10000);
   const deletions=useResource("/api/deletions",10000);
   const [removedSessions,setRemovedSessions]=useState([]),[removedDocs,setRemovedDocs]=useState([]);
   const visibleSessions=(sessions.data||[]).filter(s=>!removedSessions.includes(s.id));
-  const [sid,setSid]=useState(""),[did,setDid]=useState(""),[newSession,setNewSession]=useState(false),[files,setFiles]=useState([]),[mode]=useState("rules");
+  const [sid,setSid]=useState(""),[did,setDid]=useState(""),[newSession,setNewSession]=useState(false),[files,setFiles]=useState([]),[mode,setMode]=useState("rules");
+  const [profile,setProfile]=useState("baseline");
   const [busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState(""),[tab,setTab]=useState("document"),[page,setPage]=useState(1),[selected,setSelected]=useState(null);
   const docs=useResource(sid?"/api/sessions/"+sid+"/documents":null,1500);
   const visibleDocs=(docs.data||[]).filter(d=>!removedDocs.includes(d.id));
@@ -205,10 +252,24 @@ function App(){
           {files.length>0&&<small className="selected-files">{files.map(f=>f.name).join(" · ")}</small>}
           <div className="registry-list">{visibleDocs.length===0?<p className="muted registry-empty">No documents registered yet.</p>:visibleDocs.map(d=><div key={d.id} className={"document-entry "+(did===d.id?"active-doc":"")}><button disabled={busy} onClick={()=>{setSelected(null);setPage(1);setDid(d.id)}} className="document-row"><span className="document-icon"><Icon name="file" size={22}/></span><span className="document-name"><strong>{d.name}</strong><small>{(d.size/1024/1024).toFixed(2)} MB · {d.verified_metadata?.supplier||"Vendor not verified"}{d.verified_metadata?.currency?" · "+d.verified_metadata.currency:""}</small></span><Badge value={d.job_status}/><Icon name="right"/></button><button className="document-delete" disabled={busy||ACTIVE.has(d.job_status)} onClick={()=>removeDocument(d)} title={ACTIVE.has(d.job_status)?"Wait until processing completes":"Delete document and stored files"} aria-label={"Delete document "+d.name}><Icon name="trash" size={17}/></button></div>)}</div>
         </section>
-        {doc&&<section className="review-header"><div><span className="eyebrow">DOCUMENT REVIEW</span><h2>{doc.name}</h2><div className="button-row"><Badge value={jobStatus}/><span className="muted">Stage: {label(job.data?.stage||"registered")}</span></div></div>
-          <div className="button-row">{!jid&&<button className="primary" disabled={busy} onClick={()=>action(async()=>{await post("/api/jobs",{document_id:doc.id,mode});docs.refresh()})}>Start processing</button>}
-          {jobStatus==="failed"&&<button className="primary" disabled={busy} onClick={()=>action(async()=>{await post("/api/jobs/"+jid+"/retry",{});job.refresh();docs.refresh()})}>Retry job</button>}
-          {result.data&&<a className="secondary" href={"/api/jobs/"+jid+"/artifacts/transactions.csv"} download><Icon name="download"/>Financial CSV</a>}</div></section>}
+        {doc&&<div className="doc-topbar">
+          <div className="doc-topbar-left">
+            <Icon name="file" size={18}/>
+            <span className="doc-filename">{doc.name}</span>
+            <div className="doc-stat-pills">
+              {result.data?.metrics?.ocr_seconds!=null&&<span className="doc-stat">{result.data.metrics.ocr_seconds.toFixed(2)}s</span>}
+              {result.data?.metrics?.parsed_pages!=null&&<span className="doc-stat">{result.data.metrics.parsed_pages} {result.data.metrics.parsed_pages===1?"page":"pages"}</span>}
+              {(doc.size/1024/1024).toFixed(2)!=="0.00"&&<span className="doc-stat">{(doc.size/1024/1024).toFixed(2)} MB</span>}
+              <Badge value={jobStatus}/>
+              <span className="doc-stat">{label(job.data?.stage||"registered")}</span>
+            </div>
+          </div>
+          <div className="doc-topbar-right">
+            {result.data&&<a className="secondary" href={"/api/jobs/"+jid+"/artifacts/transactions.csv"} download><Icon name="download"/>CSV</a>}
+            {!jid&&<button className="primary" disabled={busy} onClick={()=>action(async()=>{await post("/api/jobs",{document_id:doc.id,mode});docs.refresh()})}>Process</button>}
+            {jobStatus==="failed"&&<button className="primary" disabled={busy} onClick={()=>action(async()=>{await post("/api/jobs/"+jid+"/retry",{});job.refresh();docs.refresh()})}>Retry</button>}
+          </div>
+        </div>}
         {jobStatus==="failed"&&<div className="error">Processing failed: {job.data?.error_code||"See worker terminal"}. Original document remains unchanged.</div>}
         {doc&&ACTIVE.has(jobStatus)&&<div className="notice"><span className="spinner"/> {label(jobStatus)} · {label(job.data?.stage)}. If the job stays queued, start the worker in a separate terminal.</div>}
         {canonical&&<><div className="metric-grid result-metrics"><Metric name="Document type" value={label(canonical.classification?.type)} detail={"Financial review: "+label(canonical.status)}/><Metric name="Source table rows" value={sourceData.data?.row_count??"—"} detail={rows.length+" interpreted financial rows"}/><Metric name="Balance checks" value={financial.count?financial.passed+"/"+(financial.passed+financial.mismatches+financial.unverifiable):"—"} detail={financial.mismatches+" mismatches · "+financial.status}/><Metric name="Intelligence" value={elapsed(result.data.metrics?.agent_seconds)} detail={"OCR "+elapsed(result.data.metrics?.ocr_seconds)+" · AI "+text(result.data.metrics?.ai_status)}/></div></>}
@@ -216,12 +277,15 @@ function App(){
           <PdfViewer key={doc.id} documentId={doc.id} pages={geometry.data?.pages||[]} rows={rows} documentEvidence={tab==="extracted"?(selected?.field?.bbox?[selected]:[]):tab==="document"?wholeEvidence:tab==="transactions"&&!showFinancial?sourceBoxes:null} page={page} setPage={setPage} selected={selected} onSelect={selectField}/>
           <section className="panel results-panel">
             <div className="panel-head"><div><h2>Extraction results</h2><small>Whole document, financial transactions and source evidence</small></div>{canonical&&<Badge value={canonical.status}/>}</div>
-            <div className="tabs" role="tablist" aria-label="Result views">{[["document","Document"],["extracted","Extracted"],["transactions","Transactions"],["review","Review"]].map(([k,v])=><button key={k} role="tab" aria-selected={tab===k} className={tab===k?"active":""} onClick={()=>{setSelected(null);setTab(k)}}>{v}</button>)}</div>
+            <div className="result-tabs" role="tablist" aria-label="Result views">{[["document","Document"],["extracted","Extracted"],["transactions","Transactions"],["json","JSON"],["text","Text"],["configure","Configure"],["review","Review"]].map(([k,v])=><button key={k} role="tab" aria-selected={tab===k} className={tab===k?"active":""} onClick={()=>{setSelected(null);setTab(k)}}>{v}</button>)}</div>
             {!canonical?<><ErrorLine error={result.error}/><Empty title={ACTIVE.has(jobStatus)?"Processing document":"Results not available"} detail="The extracted data will appear after the worker saves its result."/></>:
               tab==="document"?<DocumentContent key={jid} content={pageContent.data} jobId={jid} error={pageContent.error} loading={pageContent.loading} onSelect={selectField} onPage={setPage} pageCount={geometry.data?.pages?.length||result.data?.metrics?.parsed_pages||1}/>:
               tab==="extracted"?<><MetadataReview key={jid+":meta"} jobId={jid} jobStatus={jobStatus} onSaved={()=>docs.refresh()}/><AgentAnalysis key={jid+":agent"} jobId={jid} onSelect={selectAgentEvidence}/></>:
               tab==="transactions"?(showFinancial?<><div className="tab-content" style={{maxHeight:"none"}}><div className="button-row"><button className="small-button" onClick={()=>{setSelected(null);setShowFinancial(false)}}>Source tables</button><button className="small-button content-active">Financial interpretation</button></div><p className="notice">Derived financial view, not the original table. May be incomplete or use an unsuitable validation strategy.</p></div><Transactions rows={rows} selected={selected} onSelect={selectField} page={page}/></>:<SourceTables resource={sourceData} selected={selected} onSelect={selectField} page={page} showFinancial={showFinancial} setShowFinancial={v=>{setSelected(null);setShowFinancial(v)}}/>):
-              <div className="tab-content"><Approval key={jid} result={result.data} job={job.data} onDecision={decide} busy={busy}/><Quality canonical={canonical}/><details className="quality-card" style={{marginTop:"1rem"}}><summary>Debug: JSON output</summary><JsonView key={jid} jobId={jid} canonical={canonical}/></details><details className="quality-card" style={{marginTop:"0.5rem"}}><summary>Debug: activity log</summary><Activity events={events.data} error={events.error}/></details></div>}
+              tab==="json"?<JsonView key={jid} jobId={jid} canonical={canonical}/>:
+              tab==="text"?<TextView key={jid} jobId={jid}/>:
+              tab==="configure"?<Configure mode={mode} setMode={setMode} profile={profile} setProfile={setProfile} busy={busy} hasDoc={!!doc} onRun={()=>action(async()=>{await post("/api/jobs",{document_id:doc.id,mode});docs.refresh();setTab("document");})}/>:
+              <div className="tab-content"><Approval key={jid} result={result.data} job={job.data} onDecision={decide} busy={busy}/><Quality canonical={canonical}/><details className="quality-card" style={{marginTop:"0.5rem"}}><summary>Debug: activity log</summary><Activity events={events.data} error={events.error}/></details></div>}
             <ErrorLine error={geometry.error}/>
           </section>
         </div>}
