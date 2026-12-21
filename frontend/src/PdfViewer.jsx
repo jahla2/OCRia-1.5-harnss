@@ -24,6 +24,7 @@ const KIND_CLASS={
 export default function PdfViewer({documentId,pages,rows,documentEvidence,selected,page,setPage,onSelect}){
   const [doc,setDoc]=useState(null),[error,setError]=useState(""),[renderError,setRenderError]=useState("");
   const [scale,setScale]=useState(1),[size,setSize]=useState(null),[allBoxes,setAllBoxes]=useState(true);
+  const prevPageDoc=useRef(null);
   const [available,setAvailable]=useState(460);
   const [capture,setCapture]=useState(false),[region,setRegion]=useState(null),[captureError,setCaptureError]=useState("");
   const drag=useRef(null);
@@ -54,7 +55,10 @@ export default function PdfViewer({documentId,pages,rows,documentEvidence,select
     if(!doc||!host.current||page<1||page>doc.numPages)return;
     let live=true,task;
     const node=host.current;
-    setSize(null);setRenderError("");node.replaceChildren();
+    // Clear canvas only when switching doc or page (not on zoom/resize) to prevent flicker
+    const pageDocKey=`${doc?.fingerprints?.[0]??''}:${page}`;
+    if(prevPageDoc.current!==pageDocKey){prevPageDoc.current=pageDocKey;setSize(null);node.replaceChildren();}
+    setRenderError("");
     (async()=>{
       try{
         const pdfPage=await doc.getPage(page);
@@ -71,6 +75,7 @@ export default function PdfViewer({documentId,pages,rows,documentEvidence,select
         task=pdfPage.render({canvas,viewport,transform:pixelRatio===1?null:[pixelRatio,0,0,pixelRatio,0,0]});
         await task.promise;
         if(!live)return;
+        // Swap canvas only after render completes — prevents blank-flash flicker
         node.replaceChildren(canvas);
         setSize({width:viewport.width,height:viewport.height,original:{width:original.width,height:original.height},rotation:original.rotation,page});
       }catch(e){
@@ -135,7 +140,7 @@ export default function PdfViewer({documentId,pages,rows,documentEvidence,select
       <button className="icon-button" disabled={!doc||page>=doc.numPages} onClick={()=>setPage(p=>p+1)} aria-label="Next page"><Icon name="right"/></button>
       <span className="grow"/>
       <button className="small-button" disabled={scale<=.5} onClick={()=>setScale(v=>Math.max(.5,v-.25))}>−</button>
-      <button className="small-button" title="Fit page width" onClick={()=>setScale(1)}>{scale===1?"Fit":Math.round(scale*100)+"%"}</button>
+      <button className="small-button" title="Reset to fit page width" onClick={()=>setScale(1)}>{Math.round(Math.min(2.5,available/(size?.original?.width||available))*scale*100)+"%"}</button>
       <button className="small-button" disabled={scale>=2} onClick={()=>setScale(v=>Math.min(2,v+.25))}>+</button>
     </div>
     <div ref={scroll} className="pdf-scroll">

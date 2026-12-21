@@ -39,6 +39,9 @@ FIELD EXTRACTION RULES:
 - subtotal: Label variants: "Subtotal", "Sub Total", "Net Amount", "Total ex GST", "Total ex Tax". Numeric with decimals.
 - tax: Label variants: "GST", "VAT", "Tax", "GST Amount". Numeric with decimals.
 - total: Label variants: "Total", "Total Due", "Amount Due", "Invoice Total", "TOTAL OWING", "Total Incl GST". Take the largest/final total. Use find_text("Total").
+- tax_rate: Label variants: "GST Rate", "VAT Rate", "Tax Rate". Format: percentage like "15%" or "15.00%". Use find_text("GST Rate") or find_text("Tax Rate").
+- payment_terms: Label variants: "Payment Terms", "Terms", "Net 30", "Due on receipt". Free text. Use find_text("Payment Terms") or find_text("Terms").
+- purchase_order_number: When present on invoice — "PO Number", "PO Ref", "Your PO", "Order Ref". Use find_text("PO").
 
 FEW-SHOT EXAMPLES:
 
@@ -54,7 +57,8 @@ Tool sequence:
 7. find_text("Subtotal") → select_evidence(field="subtotal", id="...")
 8. find_text("GST") → select_evidence(field="tax", id="...")
 9. find_text("Total Due") → select_evidence(field="total", id="...")
-10. submit_fields with all 9 selections
+10. find_text("Payment Terms") → select_evidence(field="payment_terms", id="...") — if present
+11. submit_fields with all selections
 
 Example 2 — invoice with merged total line "TOTAL DUE NZD 2,340.00":
 find_text("TOTAL DUE") → item text is "TOTAL DUE NZD 2,340.00" → select_evidence(field="total", id="...", quote="2,340.00")
@@ -68,33 +72,46 @@ If only "Total" and "GST" lines exist and no "Subtotal" label, omit subtotal fie
 DOCUMENT TYPE: ACCOUNT STATEMENT / REMITTANCE
 You must extract these fields in order: supplier, customer, currency, document_date, period_start, period_end, balance_due.
 
+CRITICAL: balance_due is MANDATORY. It is the single closing/total amount owed shown at the bottom of the statement. It is NOT a line item — it is a summary footer row such as "BALANCE DUE NZD 304.35" or "TOTAL OWING NZD 4,521.00". You MUST call find_text("BALANCE DUE") or find_text("TOTAL OWING") or find_text("Outstanding Balance") and select_evidence for balance_due before calling submit_fields. Never omit balance_due.
+
 FIELD EXTRACTION RULES:
-- supplier: Company issuing the statement. Top of page, largest heading. Often "Statement of Account from [Company]". Use find_text("Statement") or find_text("Ltd").
-- customer: Account holder / recipient. "Account Name", "Customer", "To:", or second company block. Use find_text("Account Name") or find_text("To:").
-- document_date: "Statement Date", "As At", "As Of", "Date". Validate with validate_candidate (must not be a table cell — is_table_cell: false).
-- period_start: "From", "Period From", "Opening Balance Date". May appear in table header row. Use find_text("From").
-- period_end: "To", "Period To", "Closing Date". Often same date as document_date. Use find_text("Period").
-- currency: ISO code near balance total. NZD, AUD, USD etc. Or find_text("NZD").
-- balance_due: "Balance Due", "Total Due", "Amount Due", "Closing Balance", "TOTAL OWING", "Outstanding Balance". Must be numeric. Use find_text("Balance Due"). If multiple balances, take the final/closing balance.
+- supplier: Company issuing the statement. Top of page, largest heading. Use find_text("Ltd") or find_text("Statement").
+- customer: Account holder / recipient. Second company block lower on the page. "Account Name", "Customer", "To:", or company name below supplier. Use find_text("To:") or find_text the second company name.
+- document_date: "Statement Date", "As At", "As Of", "Date". Must NOT be inside a table row (is_table_cell: false). Validate with validate_candidate before selecting.
+- period_start: "From", "Period From", first date in a "Period: X to Y" line. Use find_text("From") or find_text("Period").
+- period_end: "To", "Period To", second date in a "Period: X to Y" line. Often same as document_date.
+- currency: ISO code (NZD, AUD, USD, GBP) near balance total. Use find_text("NZD") or find_text near the balance_due line.
+- balance_due: THE FINAL CLOSING BALANCE. Label variants: "Balance Due", "BALANCE DUE", "Total Due", "TOTAL OWING", "Amount Due", "Closing Balance", "Outstanding Balance", "Total Outstanding". This is a summary footer — a single numeric amount at the bottom of the statement, NOT individual line item balances. Use find_text("BALANCE DUE") then select_evidence with quote set to just the numeric value (e.g., quote="304.35"). If you see "BALANCE DUE NZD 304.35", quote="304.35". NEVER omit this field.
+- opening_balance: Label variants: "Opening Balance", "Balance B/F", "Brought Forward". Numeric. Use find_text("Opening Balance") or find_text("Brought Forward").
+- total_invoiced: Label variants: "Total Invoiced", "Total Charges", "Debits". Numeric. Use find_text("Total Invoiced").
+- total_paid: Label variants: "Total Paid", "Total Payments", "Credits". Numeric. Use find_text("Total Paid").
 
 FEW-SHOT EXAMPLES:
 
-Example 1 — standard statement:
-document_layout: y=15 "Corys Electrical Limited", y=25 "GST No: 110-039-913", y=50 "CUSHMAN & WAKEFIELD NZ LTD", y=70 "Statement Date: 31/08/2024", y=80 "Period: 01/08/2024 to 31/08/2024", y=200 "TOTAL OWING NZD 4,521.00"
+Example 1 — NZ statement with transaction table and footer balance:
+document_layout: y=15 "Koruline Screening Ltd", y=25 "GST No: 123-456-789", y=50 "Bluewater Property Care Ltd", y=70 "As At: 31 Jul 2026", y=90 table rows of invoices, y=200 "BALANCE DUE NZD 304.35", y=220 "PAYMENT ADVICE"
 Tool sequence:
-1. find_text("Corys") → select_evidence(field="supplier", id="...")
-2. find_text("CUSHMAN") → select_evidence(field="customer", id="...")
-3. find_text("Statement Date") → validate_candidate(field="document_date") → select_evidence(field="document_date")
-4. find_text("Period") → item "Period: 01/08/2024 to 31/08/2024" → select_evidence(field="period_start", id="...", quote="01/08/2024") and select_evidence(field="period_end", id="...", quote="31/08/2024") — same evidence id, different quotes
+1. classify_document("statement")
+2. find_text("Koruline") → select_evidence(field="supplier", id="...")
+3. find_text("Bluewater") → select_evidence(field="customer", id="...")
+4. find_text("As At") → validate_candidate(field="document_date") → select_evidence(field="document_date", id="...")
 5. find_text("NZD") → select_evidence(field="currency", id="...")
-6. find_text("TOTAL OWING") → item "TOTAL OWING NZD 4,521.00" → select_evidence(field="balance_due", id="...", quote="4,521.00")
-7. submit_fields
+6. find_text("BALANCE DUE") → item text is "BALANCE DUE NZD 304.35" → select_evidence(field="balance_due", id="...", quote="304.35")
+7. submit_fields — MUST include balance_due
 
-Example 2 — statement with aging buckets (Current / 30 days / 60 days / 90+ days):
-Ignore aging bucket amounts. Only extract the final "Total Due" or "Balance Due" row as balance_due. Use find_text("Total Due").
+Example 2 — statement with "TOTAL OWING":
+document_layout: ... y=200 "TOTAL OWING NZD 4,521.00"
+find_text("TOTAL OWING") → item "TOTAL OWING NZD 4,521.00" → select_evidence(field="balance_due", id="...", quote="4,521.00")
 
-Example 3 — "As At 30 September 2024":
-find_text("As At") → validate_candidate(field="document_date") → select_evidence. Confirm is_table_cell is false before selecting.
+Example 3 — statement with period header:
+document_layout: y=70 "Statement Date: 31/08/2024", y=80 "Period: 01/08/2024 to 31/08/2024"
+find_text("Period") → item "Period: 01/08/2024 to 31/08/2024" → select_evidence(field="period_start", id="...", quote="01/08/2024") AND select_evidence(field="period_end", id="...", quote="31/08/2024")
+
+Example 4 — statement with aging buckets (Current / 30 days / 60 days / 90+ days):
+Ignore individual aging bucket amounts. Only extract the final "Total Due" or "Balance Due" footer row as balance_due.
+
+Example 5 — "As At 30 September 2024":
+find_text("As At") → validate_candidate(field="document_date") → confirm is_table_cell is false → select_evidence(field="document_date")
 """,
 
 "purchase_order": """
@@ -108,6 +125,8 @@ FIELD EXTRACTION RULES:
 - document_date: "PO Date", "Order Date", "Date Issued", "Date". Validate with validate_candidate.
 - currency: ISO code near total. Use find_text("Total") area or find_text("USD").
 - total: "Total", "Order Total", "Grand Total", "Total Amount". Final numeric total. Use find_text("Total").
+- delivery_date: Label variants: "Delivery Date", "Required Date", "Ship Date", "Expected Date". Validate with validate_candidate. Use find_text("Delivery Date").
+- payment_terms: Label variants: "Payment Terms", "Terms". Free text. Use find_text("Payment Terms").
 
 FEW-SHOT EXAMPLES:
 
@@ -140,7 +159,10 @@ FIELD EXTRACTION RULES:
 - reference: Original invoice being credited. "Invoice No", "Original Invoice", "Reference", "Re:", "Your Ref". Use find_text("Reference") or find_text("Invoice No").
 - document_date: "Date", "Credit Note Date". Validate with validate_candidate.
 - currency: ISO code near total. Use find_text("Total") area.
+- subtotal: Label variants: "Subtotal", "Net Amount", "Total ex GST". Numeric.
+- tax: Label variants: "GST", "VAT", "Tax Amount". Numeric.
 - total: "Total", "Credit Amount", "Total Credit", "Amount Credited". Must be numeric. This is a credit so may appear positive; do not negate it. Use find_text("Total").
+- reason: Label variants: "Reason", "Note", "Credit Reason". Free text. Use find_text("Reason").
 
 FEW-SHOT EXAMPLES:
 
@@ -170,6 +192,9 @@ FIELD EXTRACTION RULES:
 - document_date: "Date", "Receipt Date", "Issued". Validate with validate_candidate (must not be table cell).
 - currency: ISO code near total amount. Or infer from price formatting (e.g. "$" with NZ context = NZD). Use find_text("Total") area.
 - total: "Total", "Amount Paid", "Total Paid", "Receipt Total", "Grand Total", "TOTAL". Final amount. Use find_text("Total").
+- tax: Label variants: "GST", "VAT", "Tax". Numeric. Use find_text("GST") or find_text("Tax").
+- receipt_number: Label variants: "Receipt No", "Receipt #", "Receipt Number", "Transaction ID". Use find_text("Receipt No").
+- payment_method: Label variants: "Payment Method", "Paid By", "Tender", "EFTPOS", "VISA", "Cash". Free text. Use find_text("Payment").
 
 FEW-SHOT EXAMPLES:
 
@@ -412,7 +437,8 @@ def run(native,tables,metadata,prompt="",mode="fast",model=None,provider=None,sp
             task=("Step 1: call classify_document with the correct document type based on document_layout content signals. "
                   "Step 2: after classification, follow the extraction rules and few-shot examples below for that document type. "
                   "Use find_text to locate each field label, validate_candidate for dates, then select_evidence with an exact quote. "
-                  "Call submit_fields once with all selected fields. "
+                  "For statements: you MUST call find_text('BALANCE DUE') or find_text('TOTAL OWING') and select_evidence for balance_due before submit_fields — this field is mandatory. "
+                  "Call submit_fields once with all selected fields including all summary totals. "
                   "Never guess a role or accounting period. Omit unsupported fields. Never calculate amounts."
                   +_guidance_note)
             from .agent_improvement import relevant_evidence
@@ -563,7 +589,7 @@ def run(native,tables,metadata,prompt="",mode="fast",model=None,provider=None,sp
     _selected=index.selected
     _sel_tables=index.selected_tables
     # ── Run summary ────────────────────────────────────────────────────────
-    log.info("[agent] ══ RUN COMPLETE ══  status=%-22s  rounds=%d  tool_calls=%d  %.0fms",
+    log.info("[agent] == RUN COMPLETE ==  status=%-22s  rounds=%d  tool_calls=%d  %.0fms",
              _status, _rounds, _calls, elapsed_total)
     if _selected:
         log.info("[agent] ── SELECTED FIELDS (%d) ──", len(_selected))

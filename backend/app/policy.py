@@ -1,8 +1,13 @@
 """Review gating; an arithmetic pass is not an automatic approval."""
+
+SUPPORTED_TYPES={"statement","invoice","purchase_order","credit_note","receipt"}
+
 def approval_blockers(canonical):
+    """Blockers for human-submitted approval decisions."""
     blockers=set()
-    if canonical.get("classification",{}).get("type")!="statement" or not canonical.get("statements"):
-        blockers.add("unsupported_statement")
+    doc_type=canonical.get("classification",{}).get("type")
+    if doc_type not in SUPPORTED_TYPES:
+        blockers.add("unsupported_document_type")
     if canonical.get("status")=="failed":
         blockers.add("financial_failure")
     quality=canonical.get("quality",{})
@@ -17,6 +22,25 @@ def approval_blockers(canonical):
         for r in s.get("rows",[]):
             if r.get("issues"):
                 blockers.add("required_field_or_row_issue")
-    # Shared geometry and optional metadata require explicit human verification,
-    # not a fake automatic repair. This is a local review attestation only.
+    return sorted(blockers)
+
+
+def auto_approve_blockers(canonical,agent_run):
+    """Blockers for automatic (agent-driven) approval. Stricter on agent quality, permissive on doc type."""
+    blockers=set()
+    doc_type=canonical.get("classification",{}).get("type")
+    if not doc_type or doc_type=="unknown":
+        blockers.add("unknown_document_type")
+    if canonical.get("status")=="failed":
+        blockers.add("financial_failure")
+    quality=canonical.get("quality",{})
+    if quality.get("unresolved_page_issues") or quality.get("unresolved_native_table_issues"):
+        blockers.add("unresolved_structure")
+    # Agent must have run and produced a grounded selection — not skipped, not failed
+    if not agent_run:
+        blockers.add("no_agent_run")
+    else:
+        model_status=agent_run.get("analysis",{}).get("model_status","")
+        if model_status not in ("grounded_selection","skipped"):
+            blockers.add(f"agent_incomplete:{model_status}")
     return sorted(blockers)

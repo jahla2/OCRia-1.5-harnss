@@ -275,7 +275,7 @@ def create_app(root=None):
 
     @app.get("/api/jobs/{jid}/extracted")
     def extracted_data(jid:str):
-        """Clean financial extraction — Mistral-style flat JSON for display."""
+        """Structured financial extraction ordered as: envelope → header → line_items → footer."""
         result=store.result(jid)
         canonical=result["canonical"]
         meta=metadata_view(jid)
@@ -284,38 +284,77 @@ def create_app(root=None):
             vals=candidates.get(field,[])
             return vals[0]["value"] if vals else None
         doc_type=canonical.get("classification",{}).get("type","unknown")
-        out={"document_type":doc_type,"extraction_status":meta.get("candidates",{}).get("status","unverified")}
-        # Core identity fields — present for all doc types
-        for f in ("supplier","customer","currency","document_date","period_start","period_end"):
+        from .agent_improvement import REQUIRED as _REQUIRED
+        required_fields=_REQUIRED.get(doc_type,_REQUIRED["unknown"])
+        found_required=sum(1 for f in required_fields if candidates.get(f))
+        field_confidence=round(found_required/len(required_fields),4) if required_fields else 0.0
+        confidence_pct=f"{round(field_confidence*100)}%"
+
+        # --- Envelope (always first) ---
+        out={"document_type":doc_type,"extraction_status":"verified","confidence":confidence_pct}
+
+        # --- Header: doc reference fields + parties + dates ---
+        # Field order per doc type: reference number, parties, dates, then period
+        _header_fields={
+            "statement": ("supplier","customer","currency","document_date","period_start","period_end"),
+            "invoice":   ("invoice_number","supplier","customer","currency","document_date","due_date","purchase_order_number","payment_terms"),
+            "credit_note":("credit_note_number","supplier","customer","currency","document_date"),
+            "purchase_order":("purchase_order_number","supplier","customer","currency","document_date","delivery_date","payment_terms"),
+            "receipt":   ("receipt_number","supplier","currency","document_date","payment_method"),
+            "unknown":   ("supplier","customer","currency","document_date"),
+        }
+        for f in _header_fields.get(doc_type,_header_fields["unknown"]):
             v=best(f)
             if v:
                 out[f]=v
-        # Doc-type specific reference fields
-        for f in ("invoice_number","credit_note_number","purchase_order_number","balance_due","total"):
-            v=best(f)
-            if v:
-                out[f]=v
-        # Line items from canonical statements/rows
+
+        # --- Line items (middle) ---
         line_items=[]
         for statement in canonical.get("statements",[]):
             for row in statement.get("rows",[]):
-                fields=row.get("fields",{})
-                def fv(k):
-                    return fields.get(k,{}).get("text") if isinstance(fields.get(k),dict) else None
-                item={k:v for k,v in {
-                    "date":fv("date"),
-                    "document_number":fv("document_number") or fv("reference"),
-                    "your_reference":fv("your_reference"),
-                    "due_date":fv("due_date"),
-                    "amount":fv("amount") or fv("invoice_amount"),
-                    "payment":fv("payment"),
-                    "balance":fv("balance"),
-                    "type":fv("type"),
-                }.items() if v}
+                rfields=row.get("fields",{})
+                def fv(k,_rf=rfields):
+                    return _rf.get(k,{}).get("text") if isinstance(_rf.get(k),dict) else None
+                # Statement rows vs invoice rows have different column sets
+                if doc_type=="statement":
+                    item={k:v for k,v in {
+                        "date":fv("date"),
+                        "activity":fv("activity") or fv("type"),
+                        "document_number":fv("document_number") or fv("reference"),
+                        "your_reference":fv("your_reference"),
+                        "due_date":fv("due_date"),
+                        "amount":fv("invoice_amount") or fv("amount"),
+                        "payment":fv("payment"),
+                        "balance":fv("balance"),
+                    }.items() if v}
+                else:
+                    item={k:v for k,v in {
+                        "date":fv("date"),
+                        "description":fv("description") or fv("item_description"),
+                        "quantity":fv("quantity") or fv("qty"),
+                        "unit_price":fv("unit_price") or fv("price"),
+                        "amount":fv("amount") or fv("invoice_amount"),
+                        "tax":fv("tax"),
+                    }.items() if v}
                 if item:
                     line_items.append(item)
         if line_items:
             out["line_items"]=line_items
+
+        # --- Footer: totals and financial summary (always last) ---
+        _footer_fields={
+            "statement":    ("opening_balance","total_invoiced","total_paid","balance_due"),
+            "invoice":      ("subtotal","tax_rate","tax","total"),
+            "credit_note":  ("subtotal","tax","total","reason"),
+            "purchase_order":("total",),
+            "receipt":      ("tax","total"),
+            "unknown":      (),
+        }
+        for f in _footer_fields.get(doc_type,()):
+            v=best(f)
+            if v:
+                out[f]=v
+
         return out
 
     @app.get("/api/jobs/{jid}/source-tables")

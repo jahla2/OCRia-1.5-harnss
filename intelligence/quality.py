@@ -233,6 +233,14 @@ def audit(canonical,pages,native,word_boxes=None):
     review=bool(failed or unsupported or native_issues or page_issues or any(s["review_required"] for s in canonical["statements"]))
     canonical["review_required"]=review
     canonical["status"]="failed" if failed else "review_required" if review else "recovered" if any(s["status"]=="recovered" for s in canonical["statements"]) else "validated"
+    # Confidence: validated rows / total rows, penalised by page/table issues
+    all_rows=[r for s in canonical["statements"] for r in s["rows"]]
+    validated_rows=sum(1 for r in all_rows if r["status"]=="validated")
+    total_rows=len(all_rows)
+    base_confidence=(validated_rows/total_rows) if total_rows else 0.0
+    issue_penalty=0.05*(len(page_issues)+len(native_issues))
+    confidence=round(max(0.0,min(1.0,base_confidence-issue_penalty)),4)
+    canonical["confidence"]=confidence
     canonical["quality"]={"field_evidence_counts":dict(counts),
         "row_status_counts":dict(Counter(r["status"] for s in canonical["statements"] for r in s["rows"])),
         "rows_with_geometry_review":sum(r["geometry_review_required"] for s in canonical["statements"] for r in s["rows"]),

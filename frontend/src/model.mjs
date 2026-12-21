@@ -1,6 +1,6 @@
 export const ROLES=[["date","Date"],["activity","Activity"],["reference","Reference"],["due_date","Due date"],["invoice_amount","Invoice"],["payment","Payment"],["balance","Balance"]];
 export const ACTIVE=new Set(["queued","running"]);
-export const RESULT_STATES=new Set(["awaiting_review","approved","rejected","failed"]);
+export const RESULT_STATES=new Set(["approved","rejected","failed"]);
 export const text=(value)=>value==null||value===""?"—":String(value);
 export const label=(value)=>text(value).replaceAll("_"," ");
 export const elapsed=(seconds)=>typeof seconds==="number"&&Number.isFinite(seconds)?(seconds<1?(seconds*1000).toFixed(1)+" ms":seconds.toFixed(3)+" s"):"—";

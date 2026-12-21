@@ -133,8 +133,11 @@ def draw_page(page, image_bytes, out):
 
 def executable():
     # Prefer lit installed in this interpreter's environment.
-    local = Path(sys.executable).parent / ("lit.exe" if os.name == "nt" else "lit")
-    found = str(local) if local.exists() else shutil.which("lit")
+    _bin = "lit.exe" if os.name == "nt" else "lit"
+    _base = Path(sys.executable).parent
+    # On Windows, pip installs scripts into Scripts/ subdir, not beside python.exe
+    local = next((p for p in (_base / _bin, _base / "Scripts" / _bin) if p.exists()), None)
+    found = str(local) if local else shutil.which("lit")
     if not found:
         raise RuntimeError("lit not found. Install requirements in the active virtual environment.")
     return found

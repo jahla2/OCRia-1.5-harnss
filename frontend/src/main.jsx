@@ -60,10 +60,9 @@ function Quality({canonical}){
     {(canonical.financial_summary_checks||[]).length===0?<p className="muted">No explicit financial summary checks.</p>:(canonical.financial_summary_checks||[]).map((s,i)=><div className="quality-card" key={i}><strong>Page {s.page} · {s.block_id}</strong><div className="stats-list">{Object.entries(s.values||{}).map(([k,v])=><div key={k}><span>{label(k)}</span><strong>{text(v)}</strong></div>)}<div><span>Sum</span><Badge value={s.sum_status}/></div><div><span>Closing balance</span><Badge value={s.closing_balance_status}/></div></div></div>)}
   </div>
 }
-function JsonView({jobId,canonical}){
+function JsonView({jobId,canonical,extracted}){
   const [showRaw,setShowRaw]=useState(false);
   const [kind,setKind]=useState("canonical.json");
-  const extracted=useResource(jobId?"/api/jobs/"+jobId+"/extracted":null,0);
   const remote=useResource(showRaw&&kind!=="canonical.json"&&jobId?"/api/jobs/"+jobId+"/artifacts/"+kind:null);
   const rawJson=showRaw?(kind==="canonical.json"?JSON.stringify(canonical,null,2):remote.data?JSON.stringify(remote.data,null,2):"Loading…"):null;
   return <div className="tab-content">
@@ -74,7 +73,7 @@ function JsonView({jobId,canonical}){
     </div>
     {showRaw
       ?<pre className="json-view">{rawJson}</pre>
-      :<>{extracted.error&&<ErrorLine error={extracted.error}/>}<pre className="json-view">{extracted.data?JSON.stringify(extracted.data,null,2):"Loading extracted data…"}</pre></>
+      :<><pre className="json-view">{extracted.data?JSON.stringify(extracted.data,null,2):"Loading extracted data…"}</pre></>
     }
   </div>
 }
@@ -174,11 +173,12 @@ function App(){
   const sourceBoxes=useMemo(()=>sourceEvidence(sourceData.data,page),[sourceData.data,page]);
   const events=useResource(jid?"/api/jobs/"+jid+"/events":null,tab==="review"?1500:5000);
   const canonical=result.data?.canonical;
+  const extracted=useResource(jid&&ready?"/api/jobs/"+jid+"/extracted":null,0);
+  const confidence=extracted.data?.confidence||null;
   const rows=useMemo(()=>rowsFrom(canonical),[canonical]);
   const financial=financialSummary(canonical);
   const jobStatus=job.data?.status||doc?.job_status;
   const pending=visibleDocs.filter(d=>ACTIVE.has(d.job_status)).length;
-  const review=visibleDocs.filter(d=>d.job_status==="awaiting_review").length;
   useEffect(()=>{if(!sid&&visibleSessions.length)setSid(visibleSessions[0].id)},[sid,sessions.data,removedSessions]);
   useEffect(()=>{if(!did&&visibleDocs.length)setDid(visibleDocs[0].id)},[did,docs.data,removedDocs]);
   useEffect(()=>{setPage(1);setSelected(null);setTab("document");setShowFinancial(false)},[did]);
@@ -259,7 +259,7 @@ function App(){
         {newSession&&<SessionForm busy={busy} onCreate={createSession} onClose={()=>setNewSession(false)}/>}
         {!sid?<section className="panel"><Empty title="Start your first session" detail="Create a workspace, then upload PDFs from any supplier." icon="folder"/><div className="center"><button className="primary" onClick={()=>setNewSession(true)}><Icon name="plus"/>Create session</button></div></section>:<>
         <div className="session-heading"><div><h2>{session?.name||"Processing session"}</h2><p>Multi-vendor workspace · Document-level currency, supplier and dates</p></div><span className="pill">Local single-user workspace</span></div>
-        <div className="metric-grid"><Metric name="Registered files" value={docs.data?visibleDocs.length:"—"} detail="Current session"/><Metric name="Queued / running" value={pending} detail="Worker jobs"/><Metric name="Awaiting review" value={review} detail="Human verification"/><Metric name="Approved" value={docs.data?visibleDocs.filter(d=>d.job_status==="approved").length:"—"} detail="Recorded decisions"/></div>
+        <div className="metric-grid"><Metric name="Registered files" value={docs.data?visibleDocs.length:"—"} detail="Current session"/><Metric name="Queued / running" value={pending} detail="Worker jobs"/><Metric name="Approved" value={docs.data?visibleDocs.filter(d=>d.job_status==="approved").length:"—"} detail="Auto-approved by agent"/><Metric name="Failed" value={docs.data?visibleDocs.filter(d=>d.job_status==="failed").length:"—"} detail="Needs attention"/></div>
         <section className="panel registry"><div className="panel-head"><div><h2>Document registry</h2><small>Register PDFs and run the existing CPU pipeline</small></div><span className="pill">PDF · max 100 MiB each</span></div>
           <div className="upload-row"><label className="file-picker"><Icon name="upload"/><span>{files.length?files.length+" PDF(s) selected":"Choose PDF files"}</span><input key={sid+":"+files.length} type="file" accept=".pdf,application/pdf" multiple disabled={busy} onChange={e=>setFiles(Array.from(e.target.files||[]))}/></label><span className="pill">Automatic document intelligence</span><button className="primary" disabled={busy||!files.length} onClick={upload}><Icon name="upload"/>{busy?"Working…":"Upload & process"}</button></div>
           {files.length>0&&<small className="selected-files">{files.map(f=>f.name).join(" · ")}</small>}
@@ -285,14 +285,14 @@ function App(){
         </div>}
         {jobStatus==="failed"&&<div className="error">Processing failed: {job.data?.error_code||"See worker terminal"}. Original document remains unchanged.</div>}
         {doc&&ACTIVE.has(jobStatus)&&<div className="notice"><span className="spinner"/> {label(jobStatus)} · {label(job.data?.stage)}. If the job stays queued, start the worker in a separate terminal.</div>}
-        {canonical&&<><div className="metric-grid result-metrics"><Metric name="Document type" value={label(canonical.classification?.type)} detail={"Financial review: "+label(canonical.status)}/><Metric name="Source table rows" value={sourceData.data?.row_count??"—"} detail={rows.length+" interpreted financial rows"}/><Metric name="Balance checks" value={financial.count?financial.passed+"/"+(financial.passed+financial.mismatches+financial.unverifiable):"—"} detail={financial.mismatches+" mismatches · "+financial.status}/><Metric name="Intelligence" value={elapsed(result.data.metrics?.agent_seconds)} detail={"OCR "+elapsed(result.data.metrics?.ocr_seconds)+" · AI "+text(result.data.metrics?.ai_status)}/></div></>}
+        {canonical&&<><div className="metric-grid result-metrics"><Metric name="Document type" value={label(canonical.classification?.type)} detail={confidence?"Confidence: "+confidence:"Agentic extraction"}/><Metric name="Source table rows" value={sourceData.data?.row_count??"—"} detail={rows.length+" interpreted financial rows"}/><Metric name="Balance checks" value={financial.count?financial.passed+"/"+(financial.passed+financial.mismatches+financial.unverifiable):"—"} detail={financial.mismatches+" mismatches · "+financial.status}/><Metric name="Intelligence" value={elapsed(result.data.metrics?.agent_seconds)} detail={"OCR "+elapsed(result.data.metrics?.ocr_seconds)+" · AI "+text(result.data.metrics?.ai_status)}/></div></>}
         {doc&&<div className="review-grid">
           <PdfViewer key={doc.id} documentId={doc.id} pages={geometry.data?.pages||[]} rows={rows} documentEvidence={wholeEvidence} page={page} setPage={setPage} selected={selected} onSelect={selectField}/>
           <section className="panel results-panel">
-            <div className="panel-head"><div><h2>Extraction results</h2><small>Whole document, financial transactions and source evidence</small></div>{canonical&&<Badge value={canonical.status}/>}</div>
+            <div className="panel-head"><div><h2>Extraction results</h2><small>Whole document, financial transactions and source evidence</small></div>{canonical&&<span className="badge green"><i/>{confidence||"Processing"}</span>}</div>
             <div className="result-tabs" role="tablist" aria-label="Result views">{[["json","JSON"],["text","Text"],["configure","Configure"]].map(([k,v])=><button key={k} role="tab" aria-selected={tab===k} className={tab===k?"active":""} onClick={()=>{setSelected(null);setTab(k)}}>{v}</button>)}</div>
             {!canonical?<><ErrorLine error={result.error}/><Empty title={ACTIVE.has(jobStatus)?"Processing document":"Results not available"} detail="The extracted data will appear after the worker saves its result."/></>:
-              tab==="json"?<JsonView key={jid} jobId={jid} canonical={canonical}/>:
+              tab==="json"?<JsonView key={jid} jobId={jid} canonical={canonical} extracted={extracted}/>:
               tab==="text"?<TextView key={jid} jobId={jid} onSelect={selectAgentEvidence}/>:
               <Configure mode={mode} setMode={setMode} profile={profile} setProfile={setProfile} busy={busy} hasDoc={!!doc} onRun={()=>action(async()=>{await post("/api/jobs",{document_id:doc.id,mode});docs.refresh();setTab("json");})}/>}
             <ErrorLine error={geometry.error}/>

@@ -6,11 +6,11 @@ from decimal import Decimal, InvalidOperation
 
 VERSION = 8
 SCHEMAS = {
-    "statement": ("supplier", "customer", "currency", "document_date", "period_start", "period_end", "balance_due"),
-    "invoice": ("supplier", "customer", "currency", "document_date", "invoice_number", "due_date", "subtotal", "tax", "total"),
-    "credit_note": ("supplier", "customer", "currency", "document_date", "credit_note_number", "reference", "total"),
-    "purchase_order": ("supplier", "customer", "currency", "document_date", "purchase_order_number", "total"),
-    "receipt": ("supplier", "currency", "document_date", "total"),
+    "statement": ("supplier", "customer", "currency", "document_date", "period_start", "period_end", "balance_due", "opening_balance", "total_invoiced", "total_paid"),
+    "invoice": ("supplier", "customer", "currency", "document_date", "invoice_number", "purchase_order_number", "due_date", "subtotal", "tax", "tax_rate", "total", "payment_terms"),
+    "credit_note": ("supplier", "customer", "currency", "document_date", "credit_note_number", "reference", "subtotal", "tax", "total", "reason"),
+    "purchase_order": ("supplier", "customer", "currency", "document_date", "purchase_order_number", "total", "delivery_date", "payment_terms"),
+    "receipt": ("supplier", "currency", "document_date", "total", "tax", "receipt_number", "payment_method"),
     "unknown": ("supplier", "customer", "currency", "document_date"),
 }
 

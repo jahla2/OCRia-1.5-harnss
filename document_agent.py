@@ -273,7 +273,7 @@ def classify(pages):
     # Only page-top text; invoice mentions inside statement transactions aren't strong evidence.
     scores = Counter()
     evidence = []
-    patterns = {"statement": r"\b(account statement|bank statement|statement of account|opening balance|closing balance)\b",
+    patterns = {"statement": r"\b(account statement|bank statement|statement of account|customer statement|customer account|opening balance|closing balance)\b",
                 "invoice": r"\b(tax invoice|invoice number|invoice no\.?|invoice #|invoice)\b",
                 "receipt": r"\b(tax receipt|official receipt|receipt number|receipt)\b",
                 "purchase_order": r"\b(purchase order|purchase order number|p\.o\. number)\b"}
